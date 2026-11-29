@@ -1,0 +1,33 @@
+name: Balance Lab Wave 1 exact lock recovery
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  recover-locks:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'wave1/core-foundation'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Read verified run 4 artifact; emit only hash-checked lock bytes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api repos/cadsanthanam/Balance-Lab/actions/artifacts/15298372269/zip > /tmp/verified.zip
+          echo 'd6204ba45ae2a516647e3a3c79670e05c6cf8f85cf061090942e01dbe8d8a0e4  /tmp/verified.zip' | sha256sum -c -
+          python - <<'PY'
+          import zipfile, hashlib, base64
+          expected={'package-lock.json':'10e48706920ed26faf04306227af9be6e763a2bece2f28a828202b77fd9eadd6','requirements-linux-x86_64-py313.lock':'bd9da881b64c423b959344210ee3be859359b1f2a52d72600097519c5415a0ef'}
+          with zipfile.ZipFile('/tmp/verified.zip') as z:
+              for name,h in expected.items():
+                  raw=z.read(name)
+                  assert hashlib.sha256(raw).hexdigest()==h
+                  enc=base64.b64encode(raw).decode()
+                  chunks=[enc[i:i+512] for i in range(0,len(enc),512)]
+                  for i,c in enumerate(chunks):
+                      print(f'BL_LOCK {name} {i+1}/{len(chunks)} {c}')
+          PY
