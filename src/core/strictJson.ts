@@ -89,7 +89,7 @@ export function parseStrictJson(input:Uint8Array, limits:JsonLimits):Result<Json
       if(s.startsWith('null',i)){i+=4;return null;}
       if(c==='-'||(c!==undefined&&c>='0'&&c<='9')){
         const start=i;
-        while(i<s.length&&/[0-9eE+.\-]/.test(s[i]??'')){
+        while(i<s.length&&/[0-9eE+.-]/.test(s[i]??'')){
           i++;if(i-start>limits.maxTokenChars)cap('JSON number token limit');
         }
         const raw=s.slice(start,i);
