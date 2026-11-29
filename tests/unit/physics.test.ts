@@ -69,7 +69,7 @@ describe('PHY-T01–T04/T18 independent physical constants and exact equilibrium
 });
 describe('PHY-T05–T10/T14 independent derivative and power fixtures',()=>{
   test.each([
-    [0,0,1,0,8.333333333333333],
+    [0,0,1,0,25/3],
     [Math.PI/6,0,0,0,12.2625],
     [0,1,0,0,-2/3],
     [Math.PI/6,0,-1.4715,0,0]
