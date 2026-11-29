@@ -27,7 +27,11 @@ function sign(x:number):number{return x===0?0:x<0?-1:1;}
 function rootFailure(r:{code:string;detail:string}):Result<never>{
  return failure(r.code==='NUMERICAL_FAULT'?'NUMERICAL_FAULT':r.code==='CANCELLED'?'CANCELLED':'EVENT_AMBIGUOUS',r.detail);
 }
+const issuedProofs=new WeakMap<object,DenseTrial>();
 export function locateTrialEvent(d:DenseTrial,cancelled:()=>boolean=()=>false):Result<TrialEvent>{
+ const result=locateTrialEventInternal(d,cancelled);issuedProofs.set(result,d);return result;
+}
+function locateTrialEventInternal(d:DenseTrial,cancelled:()=>boolean):Result<TrialEvent>{
  if(cancelled())return failure('CANCELLED','Event check cancelled');
  try{
   const P=TILT_LIMIT_RAD,dt=d.trialDtS;
@@ -113,10 +117,10 @@ function refinedPath(f:Derivative,start:State,s:StepSchedule,u:number,d:number,n
 }
 export type EventResolution=Readonly<{contact:Contact|null;eventTimeS:number|null;investigation:EventInvestigation|null;fault:Readonly<{code:'EVENT_AMBIGUOUS'|'NUMERICAL_FAULT'|'CANCELLED'|'RESOURCE_LIMIT';detail:string}>|null}>;
 /** Preserve the original event basis; diagnostics never replace an accepted trajectory. */
-export function resolveTrialEvent(dense:DenseTrial,s:StepSchedule,f:Derivative,uNm:number,dNm:number,investigationsUsed:number,cancelled:()=>boolean=()=>false):EventResolution{
+export function resolveTrialEvent(dense:DenseTrial,s:StepSchedule,f:Derivative,uNm:number,dNm:number,investigationsUsed:number,cancelled:()=>boolean=()=>false,preliminary?:Result<TrialEvent>):EventResolution{
  const reject=(code:NonNullable<EventResolution['fault']>['code'],detail:string,investigation:EventInvestigation|null=null):EventResolution=>Object.freeze({contact:null,eventTimeS:null,investigation,fault:Object.freeze({code,detail})});
  if(cancelled())return reject('CANCELLED','Cancelled before event proof');
- const original=locateTrialEvent(dense,cancelled);
+ const original=preliminary&&issuedProofs.get(preliminary)===dense?preliminary:locateTrialEvent(dense,cancelled);
  if(!original.ok&&(original.code==='NUMERICAL_FAULT'||original.code==='CANCELLED'))return reject(original.code,original.detail);
  let o:Path;
  if(original.ok){
