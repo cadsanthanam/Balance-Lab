@@ -4,7 +4,7 @@ type Q=readonly [bigint,bigint];
 type Poly=Q[];
 type IntPoly=bigint[];
 type Interval={l:Q;r:Q;depth:number;refinements:number};
-const ZERO:Q=[0n,1n],ONE:Q=[1n,1n];
+const ZERO:Q=[0n,1n];
 const sign=(n:bigint):number=>n<0n?-1:n>0n?1:0;
 const bits=(n:bigint):number=>(n<0n?-n:n).toString(2).length;
 class Cancelled extends Error{}

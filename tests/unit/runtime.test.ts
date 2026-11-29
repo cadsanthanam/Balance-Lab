@@ -7,7 +7,7 @@ function get<T>(r:Result<T>):T{if(!r.ok)throw Error(r.detail);return r.value;}
 const result=(x:State):Result<State>=>({ok:true,value:x});
 describe('RK4 and dense runtime primitives',()=>{
  it('constant acceleration is reproduced by RK4 and Hermite',()=>{
- const t=get(rk4Step(([x,v],u,d)=>result([v,u+d]),[0,1],.125,2,2));
+ const t=get(rk4Step(([,v],u,d)=>result([v,u+d]),[0,1],.125,2,2));
  expect(t.x1Trial).toEqual([.15625,1.5]);expect(t.f0).toEqual([1,4]);expect(t.f1).toEqual([1.5,4]);
  const p=get(createDense([0,1],t,.125));
  expect(get(evaluateDense(p,0))).toEqual([0,1]);expect(get(evaluateDense(p,1))).toEqual(t.x1Trial);
