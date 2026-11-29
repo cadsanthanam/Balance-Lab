@@ -1,12 +1,12 @@
 # Balance Lab — Master Build Checklist and Handoff
 
-**Issue:** v0.10.0 | 28 November 2026  
-**Authority:** exact traceability candidate (00 v0.8.0; 01–07 v0.7.0).  
+**Issue:** v0.11.0 | 29 November 2026  
+**Authority:** exact pre-adoption candidate (00 v0.9.0; 01–06 v0.7.0; 07 v0.8.0). Unchanged domain headers denote retained v0.10 lineage.  
 **Status:** G0 OPEN; production code, successor model, deployment and release qualification NOT_RUN.
 
 ## 1. Start here — continuation in a fresh web chat
 
-Use only this lean ZIP as the current Phase 1 specification candidate. Read all eight SSOTs, this checklist and the file inventory. The owner SSOTs are the single authority for engineering behavior; this checklist and the CSV are derived planning/traceability records, not shadow specifications. Earlier archives are historical and are not needed for implementation. Preserve the Phase 1 fixed-pivot model, common sampled PID, fair comparisons, deterministic numerical execution, AI surrogate and full UX/release quality gates. Phase 2 remains outside scope. Development is web/cloud only; no local installation for the product owner. Do not generate production code before G0 and explicit adoption. Do not open the AI locked test until the candidate is frozen. After adoption, generate files in dependency-aware cumulative waves, run tests and record actual evidence. Do not claim OEM certification, physical validation or deployment without actual evidence.
+Use only the v0.11 lean ZIP as the current Phase 1 specification candidate. Read all eight SSOTs, this checklist and the file inventory. The owner SSOTs are the single authority for engineering behavior; this checklist and the CSV are derived planning/traceability records, not shadow specifications. Earlier archives are historical and are not needed for implementation. Preserve the Phase 1 fixed-pivot model, common sampled PID, fair comparisons, deterministic numerical execution, AI surrogate and full UX/release quality gates. Phase 2 remains outside scope. Development is web/cloud only; no local installation for the product owner. Do not generate production code before G0 and explicit adoption. Do not open the AI locked test until the candidate is frozen. After adoption, generate files in dependency-aware cumulative waves, run tests and record actual evidence. Do not claim OEM certification, physical validation or deployment without actual evidence.
 
 Historical parent of v0.6: `Balance_Lab_SSOT_00_07_Phase1_v0.5.zip` SHA-256 `850fe3ddab5a84ec5ab1993a88faebd40c039e0d652af79894be76074c4bb9c2`. CRC and internal digests verified. This package retains all 145 requirement IDs and all 144 test IDs. Earlier authoring reports, historical revisions, separate release checklist and traceability CSV are deliberately omitted. The release checklist and trace links live here. Store this ZIP and its external SHA-256 as one working baseline; do not mix files from multiple versions. Do not publish private specification contents or references before disclosure/license approval.
 
@@ -308,19 +308,28 @@ Parent SHA-256 `8fa9d44e2b6bc5d0306488de115a6f51d07d29b40cf892aee0bbd0f43fef9f74
 - New 04 §18 executed 120 synthetic partial/off-grid overlap cases with 1,320 scalar exact-rational comparisons and two exceptional empty/collapsed cases; max discrepancy 1.0842021724855044e-19. Partition availability observed, not independent band-measure proof in this probe. 03 §22 and 07 §22 sharpen exceptional proof, nested schema and evidence subcase acceptance without changing tolerances or original IDs. 07 §22.1 adds an executed 28-case synthetic BROWSER_PARITY report probe (1 valid passing, 3 valid failed reports, 24 invalid rejected), including same-count substitution, nested fields, expected values, identity and stage. No actual browser/model/data qualification.
 - **Residual:** G0-e is advanced, not formally PASS: the per-ID routes and targeted substantive additions are reviewed, but exhaustive atomic requirement/subcase coverage and final direct imports must still be demonstrated. G0-c/d residual expensive exact-operation cancellation, stored endpoint topology and aggregate proof on real partial-event traces, full nested strict schema/archive semantics remain open. Actual cloud preflight, locks, action pins, license/disclosure/owner approval are still absent. No code wave is authorized. Do not repeat successful probes or add new audit files merely to close a label.
 
+### v0.11 targeted pre-adoption checkpoint (actual evidence; no formal G0 PASS)
+
+- Cloud run 3 (`46231277765`, artifact `15298121992`, candidate commit `923f364ff4269afa2aff00e9f13fb701e9715347`) completed nine automated stages on Node 22.23.5/npm 10.9.9/CPython 3.13.18; zero reported npm vulnerabilities and zero OSV-affected Python packages. The 115 internal evidence-file hashes and archive SHA-256 `2e04eaa4fb62d30d020e7401340a9794dd65e8803b92fe7051b7bdb8e70a6bae` match. Exact generated npm lock `10e48706920ed26faf04306227af9be6e763a2bece2f28a828202b77fd9eadd6`; Python lock `bd9da881b64c423b959344210ee3be859359b1f2a52d72600097519c5415a0ef`. These are preflight inputs, not adopted Wave 1 files. The run's summary is REVIEW_REQUIRED. Vitest and pytest positive and deliberate negative fixtures behaved correctly; offline capability is not full application qualification.
+- Direct/transitive metadata review: 210 npm lock entries (159 installed), 13 Python wheels; all declare licenses. Six installed npm entries lack collected root license files; optional packages and bundled action notices/security remain review obligations. MPL-2.0 axe-core packages are development-only candidates; assess actual release bundle and preserve third-party notices. npm lifecycle scripts remain disabled during installation; audit evidence is time-specific. The four pinned action repositories provide MIT top-level license texts; bundled components still require review.
+- Prior readiness evidence (ZIP `Balance_Lab_G0_Wave1_Readiness_Evidence.zip` SHA-256 `5107bea816224f8bd98b1a6cf5eac47fd20c9bd81da16fd748b32b92556441bc`): 12 transversal fall cases, 23,998 accepted segments, max event time discrepancy 3.0492e-11 s; 11 selected rational continuation/cancellation/budget checks; 56 EXP-02 configuration fixtures. No full production solver, locked model data or release acceptance.
+- Current ZIP32 diagnostic: 47/47 expected outcomes for a restricted synthetic archive profile, including local/central header agreement, signed descriptor validation, size limits, streaming raw-DEFLATE output bounds, CRC and raw manifest hash checks. Actual fflate 0.8.3 run 4 (`46232596718`, artifact `15298372269`, candidate commit `dd2493004972ff97ce6c7edc2ca65c69adddd49a`) verified synchronous stored, synchronous deflate and streaming mixed ZIP32 output (9 member observations); all nine automated stages passed, 119 internal evidence hashes match, archive SHA-256 `d6204ba45ae2a516647e3a3c79670e05c6cf8f85cf061090942e01dbe8d8a0e4`; both raw locks are byte-identical to run 3. SSOT-07 §14 binds the observed signed descriptor profile. This does not establish full nested evidence, semantic recomputation or browser memory qualification.
+- SSOT-07 version pins now reflect the actual run 3 candidate; pagination reconciles owner 03: nonnegative safe offset, valid limit 1..100, out-of-range empty page. Correct stale introductory authority in 00 and 07. Six unchanged owner documents and the manifest retain their exact v0.10 bytes. No scientific thresholds or production test definitions removed.
+- Remaining G0: complete substantive residual nested schema/semantic and atomic coverage review, full exceptional solver-path feasibility as required by 00, review remaining supply-chain notices and implementation-blocking contract feasibility; resolve explicit owner license/disclosure/device/manual decisions and adopt exact inputs. All formal statuses remain NOT_RUN; do not treat partial evidence or a generic request to proceed as adoption.
+
 ### Current immutable candidate identities
 
-| File | Exact v0.9 parent SHA-256 | Current v0.10 raw SHA-256 | Current version |
+| File | Exact v0.10 parent SHA-256 | Current v0.11 raw SHA-256 | Current version |
 |---|---|---|---|
-| `BL_SSOT_00_MASTER_GOVERNANCE.md` | `41f83b7d05ed2cf07573b7148605436027b3e87b252913cc8df096fd08c639a2` | `d08fb4ad759292545475b27311693a393d3aa250adfd411cee2d393884ddb877` | 0.8.0 |
-| `BL_SSOT_01_PHYSICAL_SYSTEM.md` | `6fe08108f40bff585171e099d5d53055b8b66c151b0b7982c9592ef4b6690ce2` | `10d3c0fa2adcef1b422055bce8acd1a73e97c9a22e797c80e08cca5b6c367706` | 0.7.0 |
-| `BL_SSOT_02_PID_CLASSICAL_CONTROL.md` | `f117eff202c8c53acb3dad71b562005ebaf6f6d0e700a77f0acc4896025bdd37` | `4b65eabcd6b9343108b555377e0ac4b741ed51b9dcad565e97570ef8c34112ab` | 0.7.0 |
-| `BL_SSOT_03_SIMULATION_RUNTIME.md` | `b9c3f30c5658daf66de3e6c8909bcb6cbeae1a73d4cd4224848ee985fcde80bc` | `cc331245e940c17b6462317831fa2a7c7fd6ade1edaf3c1ff83ce5c4b3b31958` | 0.7.0 |
-| `BL_SSOT_04_EXPERIMENTS_EVIDENCE.md` | `adae893499ed9533050a6d0b2ce98ae1e03c1ff1eb4ca14590bc896d75c10c93` | `9dc3205f011e6e8eb5c2a870be36484011408d4647a076e34929c7a024a853c6` | 0.7.0 |
-| `BL_SSOT_05_AI_LEARNING_CONTROL.md` | `e9e34179cc4b3095e48ccf6e6533d0b33b19379fd67daa4c1721560d04cd453b` | `f062b3d21de81da40495f81bea4c440f74e53e3a92da3490162036b248bdd16e` | 0.7.0 |
-| `BL_SSOT_06_GUI_UX_PEDAGOGY.md` | `ba4ca17f767d0e514b47b7f135099ea35bb97f47f8949190e7c08cbec8655d30` | `270bcd763c392b8f8fd0376bdc4c81287ac0e27e6076292e608300540de5181f` | 0.7.0 |
-| `BL_SSOT_07_ARCHITECTURE_RELEASE.md` | `243ff008010a57e63cd80a7aaab255229906161dfa433395ccdaefa48590cf11` | `fc5176b91383a13269dc6a93cea358ee38d9b556e12c103f44e5a0d38d925357` | 0.7.0 |
-| `BL_FILE_BUILD_MANIFEST.csv` | `4c368de4aa5c509dd3170cfd8894ae7befaed82df475ef763dbc9a5383b316d2` | `2089be88e97d1261e7158c908c05f8641236f8ec9b69fb016ca013ba1f8be2d9` | v0.10 routed inventory |
+| `BL_SSOT_00_MASTER_GOVERNANCE.md` | `d08fb4ad759292545475b27311693a393d3aa250adfd411cee2d393884ddb877` | `c2d4774c2d246a2034c0d1de2854cf6a6a2d136f0a8654296bfdbcc824175382` | 0.9.0 |
+| `BL_SSOT_01_PHYSICAL_SYSTEM.md` | `10d3c0fa2adcef1b422055bce8acd1a73e97c9a22e797c80e08cca5b6c367706` | `10d3c0fa2adcef1b422055bce8acd1a73e97c9a22e797c80e08cca5b6c367706` | 0.7.0 |
+| `BL_SSOT_02_PID_CLASSICAL_CONTROL.md` | `4b65eabcd6b9343108b555377e0ac4b741ed51b9dcad565e97570ef8c34112ab` | `4b65eabcd6b9343108b555377e0ac4b741ed51b9dcad565e97570ef8c34112ab` | 0.7.0 |
+| `BL_SSOT_03_SIMULATION_RUNTIME.md` | `cc331245e940c17b6462317831fa2a7c7fd6ade1edaf3c1ff83ce5c4b3b31958` | `cc331245e940c17b6462317831fa2a7c7fd6ade1edaf3c1ff83ce5c4b3b31958` | 0.7.0 |
+| `BL_SSOT_04_EXPERIMENTS_EVIDENCE.md` | `9dc3205f011e6e8eb5c2a870be36484011408d4647a076e34929c7a024a853c6` | `9dc3205f011e6e8eb5c2a870be36484011408d4647a076e34929c7a024a853c6` | 0.7.0 |
+| `BL_SSOT_05_AI_LEARNING_CONTROL.md` | `f062b3d21de81da40495f81bea4c440f74e53e3a92da3490162036b248bdd16e` | `f062b3d21de81da40495f81bea4c440f74e53e3a92da3490162036b248bdd16e` | 0.7.0 |
+| `BL_SSOT_06_GUI_UX_PEDAGOGY.md` | `270bcd763c392b8f8fd0376bdc4c81287ac0e27e6076292e608300540de5181f` | `270bcd763c392b8f8fd0376bdc4c81287ac0e27e6076292e608300540de5181f` | 0.7.0 |
+| `BL_SSOT_07_ARCHITECTURE_RELEASE.md` | `fc5176b91383a13269dc6a93cea358ee38d9b556e12c103f44e5a0d38d925357` | `d30d694ec522f6d1bf4302b5a0ea7c7c1e7c2b70142bc9700c29650c39e4a82d` | 0.8.0 |
+| `BL_FILE_BUILD_MANIFEST.csv` | `2089be88e97d1261e7158c908c05f8641236f8ec9b69fb016ca013ba1f8be2d9` | `2089be88e97d1261e7158c908c05f8641236f8ec9b69fb016ca013ba1f8be2d9` | v0.10 routed inventory |
 
 The checklist cannot contain its own raw digest; use the external archive SHA-256 and adoption snapshot procedure in 07. Current graph: 150 paths, 487 prerequisite links; 145 requirements and 144 tests; 856 candidate requirement-test links. No production PASS.
 
@@ -479,9 +488,9 @@ The primary file is accountable for collecting the complete test-ID evidence; co
 
 ## 10. Fresh-session handoff — paste with this ZIP
 
-Continue Balance Lab Phase 1 using `Balance_Lab_SSOT_Traceability_v0.10.zip` as the sole current **unadopted** specification candidate. Verify the ZIP SHA-256 supplied with the delivery and the eight owner/member digests in this checklist. Read all ten files; retain prior source versions privately but do not mix them into the active baseline. All eight owner specifications have been individually hardened and integrated amendments added. Preserve 145 requirements, 144 test definitions, the 150-path planning inventory, the fixed-pivot plant, common PID, exact discrete gain target, fair comparative methodology, and every mandatory qualification threshold. No Phase 2, no local toolchain installation, no redundant audit documents.
+Continue Balance Lab Phase 1 using `Balance_Lab_SSOT_PreAdoption_v0.11.zip` as the sole current **unadopted** specification candidate. Verify the ZIP SHA-256 supplied with the delivery and the eight owner/member digests in this checklist. Read all ten files; retain prior source versions privately but do not mix them into the active baseline. All eight owner specifications have been individually hardened and integrated amendments added. Preserve 145 requirements, 144 test definitions, the 150-path planning inventory, the fixed-pivot plant, common PID, exact discrete gain target, fair comparative methodology, and every mandatory qualification threshold. No Phase 2, no local toolchain installation, no redundant audit documents.
 
-Immediate work: close only remaining G0 items in §3 and 00 §12.2, particularly residual strict schema/semantic and exceptional numerical feasibility checks recorded in 04 §17 and 07 §21, and substantive expanded test traceability. Do not repeat completed v0.9/v0.10 selected probes unless relevant inputs change; proceed to closure, then authorized dependency-only GitHub cloud preflight with actual package/peer/security/license/lock/action evidence and offline capability. Obtain explicit repository/disclosure/license/device obligations and actual owner adoption of exact hashes before production authorization. Do not create fake `ADOPTED_BASELINE.json`, lockfiles, report approvals, model parameters or qualification outputs. No successor model fitting or independent locked test access before authorized implementation and registered stage. If a specific finding needs repair, edit the owning SSOT and affected consumers surgically; no duplicate audit ledger or wholesale reauthoring. Preserve original IDs, valid engineering scope and gate thresholds. If access to cloud or real devices is absent, report blocker rather than inventing results. After G0 passes and exact adoption/authorization, generate complete cumulative waves in the CSV order, run all ready tests, record blocked later-dependent tests and actual evidence in the progress block. W6 candidate workflow, W8 candidate parity, then approved public build; W9 deployment only after required gates and owner authorization. Deliver a single lean cumulative source ZIP per wave with SHA-256. Deadline does not waive quality. Do not claim production/OEM/WCAG/physical validation from specification or authoring fixtures.
+Immediate work: close only remaining G0 items in §3 and 00 §12.2, particularly residual strict schema/semantic and exceptional numerical feasibility checks recorded in 04 §17 and 07 §21, and substantive expanded test traceability. Do not repeat completed v0.9/v0.10 selected probes unless relevant inputs change; reuse completed dependency-only GitHub cloud preflight and finish the specific remaining review of actual package/license/lock/action evidence and offline/archive capability. Obtain explicit repository/disclosure/license/device obligations and actual owner adoption of exact hashes before production authorization. Do not create fake `ADOPTED_BASELINE.json`, lockfiles, report approvals, model parameters or qualification outputs. No successor model fitting or independent locked test access before authorized implementation and registered stage. If a specific finding needs repair, edit the owning SSOT and affected consumers surgically; no duplicate audit ledger or wholesale reauthoring. Preserve original IDs, valid engineering scope and gate thresholds. If access to cloud or real devices is absent, report blocker rather than inventing results. After G0 passes and exact adoption/authorization, generate complete cumulative waves in the CSV order, run all ready tests, record blocked later-dependent tests and actual evidence in the progress block. W6 candidate workflow, W8 candidate parity, then approved public build; W9 deployment only after required gates and owner authorization. Deliver a single lean cumulative source ZIP per wave with SHA-256. Deadline does not waive quality. Do not claim production/OEM/WCAG/physical validation from specification or authoring fixtures.
 
 ## 11. Designated mutable progress block (all initial states)
 
@@ -489,20 +498,20 @@ Only the CSV lines between the exact delimiters below are progress-editable afte
 
 <!-- BL_PROGRESS_BEGIN -->
 id,status,evidence
-G0,OPEN,-
+G0,OPEN,docs/ADOPTED_BASELINE.json#08d5c6abc3072f2ca7c0bfc88cab317f7533a286bfb8c7b509e0e481d1f61979
 G1,OPEN,-
 G2,OPEN,-
 G3,OPEN,-
 G4,OPEN,-
 G0-a,NOT_RUN,-
 G0-b,NOT_RUN,-
-G0-c,NOT_RUN,-
-G0-d,NOT_RUN,-
-G0-e,NOT_RUN,-
-G0-f,NOT_RUN,-
+G0-c,BLOCKED,docs/ADOPTED_BASELINE.json#08d5c6abc3072f2ca7c0bfc88cab317f7533a286bfb8c7b509e0e481d1f61979
+G0-d,BLOCKED,docs/ADOPTED_BASELINE.json#08d5c6abc3072f2ca7c0bfc88cab317f7533a286bfb8c7b509e0e481d1f61979
+G0-e,BLOCKED,docs/ADOPTED_BASELINE.json#08d5c6abc3072f2ca7c0bfc88cab317f7533a286bfb8c7b509e0e481d1f61979
+G0-f,BLOCKED,docs/ADOPTED_BASELINE.json#08d5c6abc3072f2ca7c0bfc88cab317f7533a286bfb8c7b509e0e481d1f61979
 G0-g,NOT_RUN,-
-G0-h,NOT_RUN,-
-G0-i,NOT_RUN,-
+G0-h,BLOCKED,docs/ADOPTED_BASELINE.json#08d5c6abc3072f2ca7c0bfc88cab317f7533a286bfb8c7b509e0e481d1f61979
+G0-i,BLOCKED,docs/ADOPTED_BASELINE.json#08d5c6abc3072f2ca7c0bfc88cab317f7533a286bfb8c7b509e0e481d1f61979
 PHY-T01,NOT_RUN,-
 PHY-T02,NOT_RUN,-
 PHY-T03,NOT_RUN,-
@@ -628,18 +637,18 @@ UX-T24,NOT_RUN,-
 ARC-T01,NOT_RUN,-
 ARC-T02,NOT_RUN,-
 ARC-T03,NOT_RUN,-
-ARC-T04,NOT_RUN,-
-ARC-T05,NOT_RUN,-
-ARC-T06,NOT_RUN,-
-ARC-T07,NOT_RUN,-
-ARC-T08,NOT_RUN,-
-ARC-T09,NOT_RUN,-
+ARC-T04,BLOCKED,docs/ADOPTED_BASELINE.json#08d5c6abc3072f2ca7c0bfc88cab317f7533a286bfb8c7b509e0e481d1f61979
+ARC-T05,BLOCKED,docs/ADOPTED_BASELINE.json#08d5c6abc3072f2ca7c0bfc88cab317f7533a286bfb8c7b509e0e481d1f61979
+ARC-T06,BLOCKED,docs/ADOPTED_BASELINE.json#08d5c6abc3072f2ca7c0bfc88cab317f7533a286bfb8c7b509e0e481d1f61979
+ARC-T07,BLOCKED,docs/ADOPTED_BASELINE.json#08d5c6abc3072f2ca7c0bfc88cab317f7533a286bfb8c7b509e0e481d1f61979
+ARC-T08,BLOCKED,docs/ADOPTED_BASELINE.json#08d5c6abc3072f2ca7c0bfc88cab317f7533a286bfb8c7b509e0e481d1f61979
+ARC-T09,BLOCKED,docs/ADOPTED_BASELINE.json#08d5c6abc3072f2ca7c0bfc88cab317f7533a286bfb8c7b509e0e481d1f61979
 ARC-T10,NOT_RUN,-
 ARC-T11,NOT_RUN,-
 ARC-T12,NOT_RUN,-
 ARC-T13,NOT_RUN,-
 ARC-T14,NOT_RUN,-
-ARC-T15,NOT_RUN,-
+ARC-T15,BLOCKED,docs/ADOPTED_BASELINE.json#08d5c6abc3072f2ca7c0bfc88cab317f7533a286bfb8c7b509e0e481d1f61979
 ARC-T16,NOT_RUN,-
 ARC-T17,NOT_RUN,-
 ARC-T18,NOT_RUN,-
