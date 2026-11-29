@@ -184,7 +184,7 @@ export class TraceBuilder{
  private readonly investigations:EventInvestigation[]=[];
  private readonly header:RunHeader;
  private n=0;private commands=0;private attempts=0;private diagnostics=0;private closed=false;
- private endS=0;private lastState:State;private current:PidTransaction|null=null;
+ private endS=0;private partial=false;private lastState:State;private current:PidTransaction|null=null;
  constructor(header:RunHeader,state:State){
   this.header=cloneMetadata(header);this.context=headerContext(this.header);
   requireThat(validState(state)&&same(state,get(initialState(this.context.c.theta0Rad))),'Invalid initial accepted state');
@@ -204,14 +204,14 @@ export class TraceBuilder{
   }catch(e){return fail(message(e),'ENGINE_FAULT');}
  }
  commitPreviousAtSample(timeUs:number):Result<number>{
-  try{this.ensureOpen();requireThat(this.current&&this.commands>0&&this.endS===timeUs/1e6&&timeUs===this.current.observation.timeUs+this.context.c.tsUs&&timeUs<HORIZON_US&&Math.abs(this.lastState[0])<TILT_LIMIT_RAD,'Illegal controller commit boundary');
+  try{this.ensureOpen();requireThat(!this.partial&&this.current&&this.commands>0&&this.endS===timeUs/1e6&&timeUs===this.current.observation.timeUs+this.context.c.tsUs&&timeUs<HORIZON_US&&Math.abs(this.lastState[0])<TILT_LIMIT_RAD,'Illegal controller commit boundary');
    const i=(this.commands-1)*FW+2;requireThat(this.commandFlags[i]===0,'Integral already committed');this.commandFlags[i]=1;return ok(this.current.xINextProposedNm);
   }catch(e){return fail(message(e),'ENGINE_FAULT');}
  }
  append(s:Segment,end:State,newCommand:PidTransaction|null=null):Result<number>{
   try{
    this.ensureOpen();if(this.n>=this.segments.length/NW||(newCommand&&this.commands>=this.commandNumbers.length/CW))return fail('Accepted trace capacity exceeded','RESOURCE_LIMIT');
-   requireThat(this.attempts>this.n&&s.t0S===this.endS&&same(s.x0,this.lastState)&&Math.abs(this.lastState[0])<TILT_LIMIT_RAD,'Append is not the next accepted trial');
+   requireThat(!this.partial&&this.attempts>this.n&&s.t0S===this.endS&&same(s.x0,this.lastState)&&Math.abs(this.lastState[0])<TILT_LIMIT_RAD,'Append is not the next accepted trial');
    const ctx=this.context,tx=newCommand??this.current;
    requireThat(tx&&s.commandIndex===(newCommand?this.commands:this.commands-1),'Incorrect pending command index');
    if(newCommand){
@@ -231,7 +231,7 @@ export class TraceBuilder{
    if(snapshot&&cn&&cf){this.commandNumbers.set(cn,this.commands*CW);this.commandFlags.set(cf,this.commands*FW);this.commands++;this.current=snapshot;}
    else this.commandNumbers[(this.commands-1)*CW+1]=s.t1S;
    this.segments.set(sn,this.n*NW);this.states.set(state,(this.n+1)*SW);this.markers.push(...nextMarkers);
-   this.endS=s.t1S;this.lastState=pair(end[0],end[1]);this.n++;return ok(this.n);
+   this.endS=s.t1S;this.partial=s.qEnd<1;this.lastState=pair(end[0],end[1]);this.n++;return ok(this.n);
   }catch(e){return fail(message(e),'ENGINE_FAULT');}
  }
  finalize(terminal:Terminal):Result<TraceStore>{
