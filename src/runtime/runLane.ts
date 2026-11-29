@@ -48,7 +48,7 @@ const equal=(a:State,b:State)=>a[0]===b[0]&&a[1]===b[1];
 export async function runLane(header:RunHeader,hooks:LaneHooks={}):Promise<LaneExecution>{
  const laneId=header.laneId;
  const isCancelled=hooks.cancelled??(()=>false),yieldTask=hooks.yieldTask??macrotask;
- let builder:TraceBuilder;
+ let builder:TraceBuilder|undefined;
  let state:State,timeUs=0,timeS=0;
  let normalAttempts=0,acceptedSteps=0,investigations=0,diagnosticSteps=0,commands=0;
  let xINm=0,command:PidTransaction|null=null,nextSampleUs=0;
@@ -134,13 +134,16 @@ export async function runLane(header:RunHeader,hooks:LaneHooks={}):Promise<LaneE
     event=resolveTrialEvent(dense.value,schedule.value,f,u,d,investigations,isCancelled,preliminary);
    }
    if(event.investigation!==null){
-    const recorded=builder.recordInvestigation(event.investigation);
+    // The diagnostic record describes attempted work even if the trial is not accepted.
+    await yieldTask();
+    const interrupted=isCancelled();
+    const report=interrupted?Object.freeze({...event.investigation,disposition:'CANCELLED' as const,dispositionDiagnostic:'Cancelled before diagnostic transaction commitment'}):event.investigation;
+    const recorded=builder.recordInvestigation(report);
     if(!recorded.ok){fault(recorded);break;}
     investigations++;
-    diagnosticSteps+=event.investigation.diagnosticAttempts;
+    diagnosticSteps+=report.diagnosticAttempts;
     if(diagnosticSteps>TRACE_LIMITS.diagnosticSteps){terminate('RESOURCE_LIMIT','Diagnostic step budget exhausted');break;}
-    // The diagnostic record describes attempted work even if the trial is not accepted.
-    await yieldTask();if(checkCancel())break;
+    if(interrupted){terminate('CANCELLED','Cancellation observed before accepting diagnostic trial');break;}
    }
    if(event.fault!==null){fault(event.fault);break;}
    if(checkCancel())break;
@@ -191,9 +194,16 @@ export async function runLane(header:RunHeader,hooks:LaneHooks={}):Promise<LaneE
   notify(true);
   return outcome(laneId,final.reason,final.diagnostic,trace.value);
  }catch(e){
-  // An untrusted header, allocation failure or unexpected exception cannot publish
-  // a partially constructed/unvalidated trace.
-  return outcome(laneId,'ENGINE_FAULT',errorText(e),null);
+  // Preserve only an independently validated accepted prefix, never speculative data.
+  const detail=errorText(e);
+  if(builder){
+   try{
+    terminate('ENGINE_FAULT',detail);
+    const final=terminal as Terminal|null;
+    if(final){const recovered=builder.finalize(final);if(recovered.ok)return outcome(laneId,final.reason,final.diagnostic,recovered.value);}
+   }catch{/* invalid/unavailable prefix must not escape */}
+  }
+  return outcome(laneId,'ENGINE_FAULT',detail,null);
  }
 }
 
