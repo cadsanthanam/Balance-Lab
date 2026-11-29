@@ -155,6 +155,46 @@ test('G0 deliberate failure sentinel', () => { expect(1).toBe(2) })
                             files.append({'name':f.name,'sha256':hashlib.sha256(raw).hexdigest(),'text':raw.decode('utf-8',errors='replace')})
                     texts.append({'path':item['path'],'license':item['license'],'files':files})
                 save('npm-license-texts.json',texts)
+                # Pre-adoption ZIP capability only; no production evidence decoder.
+                probe=js/'g0-zip-capability.mjs'
+                probe.write_text("""import assert from 'node:assert/strict';
+import { inflateRawSync } from 'node:zlib';
+import { zipSync, Zip, ZipDeflate, ZipPassThrough, strToU8 } from 'fflate';
+const members={'README.txt':strToU8('fixture only'), 'summary.csv':strToU8('lane_id\\\\r\\\\nlane-1\\\\r\\\\n'), 'lanes/lane-1/header.json':strToU8('{}')};
+const inspect=(raw,kind)=>{
+  const b=Buffer.from(raw), end=b.length-22;
+  assert.equal(b.readUInt32LE(end),0x06054b50); assert.equal(b.readUInt16LE(end+4),0); assert.equal(b.readUInt16LE(end+6),0); assert.equal(b.readUInt16LE(end+20),0);
+  const count=b.readUInt16LE(end+10), central=b.readUInt32LE(end+16); assert.equal(count,Object.keys(members).length);assert.equal(b.readUInt16LE(end+8),count);assert.equal(central+b.readUInt32LE(end+12),end);
+  const records=[]; let p=central;
+  for(let i=0;i<count;i++){
+    assert.equal(b.readUInt32LE(p),0x02014b50);
+    const flags=b.readUInt16LE(p+8),method=b.readUInt16LE(p+10),crc=b.readUInt32LE(p+16),compressed=b.readUInt32LE(p+20),size=b.readUInt32LE(p+24),nameLength=b.readUInt16LE(p+28),extra=b.readUInt16LE(p+30),comment=b.readUInt16LE(p+32),loc=b.readUInt32LE(p+42),name=b.subarray(p+46,p+46+nameLength).toString('ascii');
+    assert.equal(extra,0);assert.equal(comment,0);assert.equal(b.readUInt16LE(p+34),0);assert.ok(name in members);assert.ok(method===0||method===8);assert.ok((flags&~0x80e)===0);
+    assert.equal(b.readUInt32LE(loc),0x04034b50);assert.equal(b.readUInt16LE(loc+6),flags);assert.equal(b.readUInt16LE(loc+8),method);assert.equal(b.readUInt16LE(loc+26),nameLength);assert.equal(b.readUInt16LE(loc+28),0);
+    assert.equal(b.subarray(loc+30,loc+30+nameLength).toString('ascii'),name);
+    const start=loc+30+nameLength, stop=start+compressed, local=[b.readUInt32LE(loc+14),b.readUInt32LE(loc+18),b.readUInt32LE(loc+22)], hasDescriptor=Boolean(flags&8);
+    const bytes=method===0?b.subarray(start,stop):inflateRawSync(b.subarray(start,stop));
+    assert.deepEqual(bytes,Buffer.from(members[name]));assert.equal(bytes.length,size);
+    let descriptor=null;
+    if(hasDescriptor){
+      descriptor=[b.readUInt32LE(stop),b.readUInt32LE(stop+4),b.readUInt32LE(stop+8),b.readUInt32LE(stop+12)];
+      assert.deepEqual(descriptor,[0x08074b50,crc,compressed,size]);assert.deepEqual(local,[0,0,0]);
+    }else assert.deepEqual(local,[crc,compressed,size]);
+    records.push({name,flags,method,local,descriptor,offset:loc,end:stop+(hasDescriptor?16:0)});
+    p+=46+nameLength;
+  }
+  assert.equal(p,end);let cursor=0; for(const r of records.sort((a,b)=>a.offset-b.offset)){assert.equal(r.offset,cursor);cursor=r.end;}assert.equal(cursor,central);
+  return {kind,bytes:b.length,records};
+};
+const mtime=new Date(2000,0,1,0,0,0);
+const sync=inspect(zipSync(members,{level:6,mtime}),'zipSync-deflate');
+const store=inspect(zipSync(members,{level:0,mtime}),'zipSync-store');
+const streaming=await new Promise((resolve,reject)=>{const chunks=[]; const zip=new Zip((err,data,final)=>{if(err)reject(err);else{chunks.push(Buffer.from(data));if(final)resolve(Buffer.concat(chunks));}});for(const [i,[name,data]] of Object.entries(members).entries()){const file=i===0?new ZipPassThrough(name):new ZipDeflate(name,{level:6});file.mtime=mtime;zip.add(file);file.push(data,true);}zip.end();});
+console.log(JSON.stringify({scope:'synthetic exact fflate encoder formats; no production archive or memory qualification',profiles:[sync,store,inspect(streaming,'streaming-mixed')]}));
+""")
+                p=command('fflate-zip-capability',['node',probe.name],js,timeout=60)
+                result=json.loads(p.stdout); require(len(result['profiles'])==3,'ZIP capability profile count');save('fflate-zip-capability.json',result)
+
             def npm_offline():
                 # Only after registry audit success. Explicit reviewed CLI, not package lifecycle scripts.
                 command('playwright-browser',['node','node_modules/@playwright/test/cli.js','install','chromium'],js,timeout=600)
