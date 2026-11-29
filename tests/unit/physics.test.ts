@@ -186,7 +186,7 @@ describe('PHY-T12 exact boundary validation and fault distinction',()=>{
   test('invalid state, torque, overflow and impossible plant are structured faults',()=>{
     const p=plant();
     for(const x of [[NaN,0],[0,Infinity],[0],[0,1,2],new Array(2),['0',0],null]){
-      const s=x as State;expect(derivative(p,s,0,0)).toMatchObject({ok:false,code:'NUMERICAL_FAULT'});expect(energy(p,s).ok).toBe(false);expect(power(p,s,0,0).ok).toBe(false);
+      const s=x as unknown as State;expect(derivative(p,s,0,0)).toMatchObject({ok:false,code:'NUMERICAL_FAULT'});expect(energy(p,s).ok).toBe(false);expect(power(p,s,0,0).ok).toBe(false);
     }
     for(const u of [NaN,Infinity,-Infinity]){expect(actuator(u,12).ok).toBe(false);expect(derivative(p,[0,0],u,0)).toMatchObject({ok:false,code:'NUMERICAL_FAULT'});}
     expect(derivative(p,[0,0],Number.MAX_VALUE,Number.MAX_VALUE).ok).toBe(false);expect(energy(p,[0,Number.MAX_VALUE]).ok).toBe(false);expect(power(p,[0,Number.MAX_VALUE],20,5).ok).toBe(false);
@@ -199,7 +199,7 @@ describe('PHY-T12 exact boundary validation and fault distinction',()=>{
       expect(obs).toEqual({timeUs:t,thetaRad:0.1,omegaRadS:-0.2,sensorProfileId:'BL.SENSOR.IDEAL_SAMPLE.1'});expect(Object.isFrozen(obs)).toBe(true);
     }
     for(const t of [-1,0.1,NaN,Infinity,Number.MAX_SAFE_INTEGER+1,8_000_000])expect(observe(t,[0,0]).ok).toBe(false);
-    for(const s of [[0],[0,1,2],new Array(2),[NaN,0],['0',0]])expect(observe(0,s as State).ok).toBe(false);
+    for(const s of [[0],[0,1,2],new Array(2),[NaN,0],['0',0]])expect(observe(0,s as unknown as State).ok).toBe(false);
     expect(SENSOR_PROFILE_ID).toBe('BL.SENSOR.IDEAL_SAMPLE.1');expect(ACTUATOR_PROFILE_ID).toBe('BL.ACTUATOR.IDEAL_TORQUE_LIMIT.1');
   });
 });
