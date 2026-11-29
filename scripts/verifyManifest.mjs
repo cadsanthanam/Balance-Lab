@@ -5,7 +5,7 @@ import { posix } from 'node:path';
 import assert from 'node:assert/strict';
 
 const parent='f29b10f641c67ed33adbe8bc722a0dd9a86a9872';
-const decision='9bf3afc0ade91d44c7fd252862837886b6524ff5';
+const decision='460eecac567b12cb5bd76448bf527a1b1c4ba9bf';
 const recordPath='docs/ADOPTED_BASELINE.json';
 const sha=b=>createHash('sha256').update(b).digest('hex');
 const read=p=>readFileSync(p);
@@ -41,16 +41,18 @@ function progress(text){
 }
 const args=process.argv.slice(2);
 const stage=args[args.indexOf('--stage')+1];
-check(args.includes('--stage')&&['1','release'].includes(stage),'Specify supported stage');
-check(stage!=='release','Public build prohibited: Wave 1-only authorization; G0/G1–G4 not closed');
+check(args.includes('--stage')&&['2','release'].includes(stage),'Specify supported stage');
+check(stage!=='release','Public build prohibited: Wave 2-scoped authorization; G0/G1–G4 not closed');
 const preinstall=args.includes('--preinstall');
-check(args.every(x=>['--stage','1','--preinstall','--negative-fixtures'].includes(x)),'Unsupported arguments');
+check(args.every(x=>['--stage','2','--preinstall','--negative-fixtures'].includes(x)),'Unsupported arguments');
 const baseBytes=read(recordPath);
 exact(baseBytes,frozen(decision,recordPath),'Owner decision bytes changed');
 const base=JSON.parse(baseBytes.toString('utf8'));
 keys(base,'schemaId,schemaVersion,profile,owners,planning,snapshot,toolchain,approval,implementationAuthorized');
 check(base.schemaId==='BL.BASELINE.1'&&base.schemaVersion==='1.0.0'&&base.profile==='PHASE_1_FDP','Wrong baseline identity');
-check(base.implementationAuthorized===true&&base.approval.decisionId==='BL-W1-SCOPED-20261129-01'&&base.approval.scope.includes('WAVE 1 ONLY'),'No valid scoped authorization');
+check(base.implementationAuthorized===true&&base.approval.decisionId==='BL-W2-SCOPED-20261129-01'&&base.approval.scope.includes('OPERATIVE W2-ONLY EXTENSION:'),'No valid scoped authorization');
+const prior=JSON.parse(frozen('9bf3afc0ade91d44c7fd252862837886b6524ff5',recordPath).toString('utf8')); 
+for(const key of ['owners','planning','snapshot','toolchain','profile'])exact(base[key],prior[key],'Unauthorized prior baseline change: '+key);
 keys(base.snapshot,'archiveSha256,commitSha');
 check(base.snapshot.commitSha===parent&&base.snapshot.archiveSha256==='c6160e1d62d66612216b472d52880fdbb8bfb4928d0c505db82e3f6a48127c7f','Wrong frozen snapshot');
 check(base.owners.length===8&&base.planning.length===2,'Wrong baseline member count');
@@ -98,12 +100,12 @@ for(let i=1;i<before.rows.length;i++){
     const m=/^([^#]+)#([a-f0-9]{64})$/.exec(evidence);
     check(m&&safePath(m[1])&&existsSync(m[1])&&sha(read(m[1]))===m[2],'Invalid evidence identity for '+id);
   }
-  if(/^G[0-4]$/.test(id))check(status==='OPEN','No gate may close under W1-only authorization');
+  if(/^G[0-4]$/.test(id))check(status==='OPEN','No gate may close under W2-scoped authorization');
 }
-const expected=new Set([...rows].filter(([,r])=>+r[1]<=1).map(([p])=>p));
-check(expected.size===32,'Wave 0+1 inventory count');
+const expected=new Set([...rows].filter(([,r])=>+r[1]<=2).map(([p])=>p));
+check(expected.size===37,'Wave 0–2 inventory count');
 const actual=execFileSync('git',['ls-files','-z']).toString('utf8').split('\0').filter(Boolean);
-exact([...actual].sort(),[...expected].sort(),'Missing or undeclared Wave 1 paths');
+exact([...actual].sort(),[...expected].sort(),'Missing or undeclared Wave 2 paths');
 for(const p of actual)check(lstatSync(p).isFile()&&!lstatSync(p).isSymbolicLink(),'Unexpected tracked file type '+p);
 const lock=JSON.parse(read('package-lock.json').toString('utf8')),pkg=JSON.parse(read('package.json').toString('utf8'));
 check(sha(read('package-lock.json'))===base.toolchain.npmLockSha256&&sha(read('research/requirements.lock.txt'))===base.toolchain.pythonLockSha256,'Dependency lock hash mismatch');
@@ -125,7 +127,11 @@ const permitted={
  'src/core/strictJson.ts':['src/core/contracts.ts'],
  'src/core/canonical.ts':['src/core/contracts.ts','src/core/strictJson.ts'],
  'src/core/sha256.ts':['src/core/contracts.ts','src/core/canonical.ts','src/core/strictJson.ts'],
- 'src/core/validation.ts':['src/core/contracts.ts','src/core/units.ts','src/core/strictJson.ts']
+ 'src/core/validation.ts':['src/core/contracts.ts','src/core/units.ts','src/core/strictJson.ts'],
+ 'src/physics/plant.ts':['src/core/contracts.ts','src/core/units.ts','src/core/validation.ts'],
+ 'src/physics/sensors.ts':['src/core/contracts.ts','src/core/units.ts','src/core/validation.ts'],
+ 'src/physics/actuator.ts':['src/core/contracts.ts','src/core/validation.ts'],
+ 'src/physics/disturbance.ts':['src/core/contracts.ts','src/core/units.ts','src/core/validation.ts']
 };
 function edge(from,spec){
   if(!spec.startsWith('.')){check(from==='src/core/sha256.ts'&&spec==='@noble/hashes/sha256','Forbidden core import '+from+' -> '+spec);return null;}
@@ -152,7 +158,9 @@ if(!preinstall){
   if(args.includes('--negative-fixtures')){
     assert.throws(()=>edge('src/core/units.ts','react'));
     assert.throws(()=>edge('src/core/contracts.ts','./units.js'));
+    assert.throws(()=>edge('src/physics/plant.ts','../control/pid.js'));
+    assert.throws(()=>edge('src/physics/actuator.ts','./disturbance.js'));
     assert.throws(()=>graphCheck(new Map([['a',['b']],['b',['a']]])));
   }
 }
-console.log(JSON.stringify({scope:'W1 only; G0 OPEN; no production release',baselineDigest:sha(baseBytes),snapshot:parent,inventoryPaths:rows.size,stagePaths:actual.length,requiredWave1:21,preinstall,importGraph:preinstall?'NOT_RUN':'PASS',negativeFixtures:args.includes('--negative-fixtures')?'PASS':'NOT_RUN'}));
+console.log(JSON.stringify({scope:'W1–W2 only; G0 OPEN; no production release',baselineDigest:sha(baseBytes),snapshot:parent,inventoryPaths:rows.size,stagePaths:actual.length,requiredWave1:21,requiredWave2:5,preinstall,importGraph:preinstall?'NOT_RUN':'PASS',negativeFixtures:args.includes('--negative-fixtures')?'PASS':'NOT_RUN'}));

@@ -33,7 +33,7 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint src tests vite.config.ts vitest.config.ts eslint.config.mjs scripts/verifyManifest.mjs",
     "test": "vitest run --passWithNoTests=false",
-    "verify": "node scripts/verifyManifest.mjs --stage 1",
+    "verify": "node scripts/verifyManifest.mjs --stage 2",
     "build": "node scripts/verifyManifest.mjs --stage release && vite build",
     "format": "prettier --write src tests scripts vite.config.ts vitest.config.ts"
   }

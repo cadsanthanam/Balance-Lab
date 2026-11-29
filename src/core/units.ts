@@ -7,8 +7,8 @@ function finite(value:number):number {
   if (!Number.isFinite(value)) throw new RangeError('Nonfinite engineering quantity');
   return normalizeZero(value);
 }
-export function degreesToRadians(value:number):number { return finite(finite(value)*PI_OVER_180); }
-export function radiansToDegrees(value:number):number { return finite(finite(value)*DEGREES_PER_RADIAN); }
+export function degreesToRadians(value:number):number { return finite((finite(value)*Math.PI)/180); }
+export function radiansToDegrees(value:number):number { return finite((finite(value)*180)/Math.PI); }
 export function isScheduledTick(value:unknown):value is number {
   return typeof value==='number' && Number.isSafeInteger(value) && value>=0;
 }

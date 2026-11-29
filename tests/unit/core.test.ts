@@ -100,7 +100,7 @@ describe('ARC-T10: canonicalization and independent known-answer digests',()=>{
 });
 describe('SI and contract constants',()=>{
   test('SI conversions preserve signed values and reject nonfinite',()=>{
-    expect(degreesToRadians(-25)).toBe(-25*(Math.PI/180));
+    expect(degreesToRadians(-25)).toBe((-25*Math.PI)/180);
     expect(radiansToDegrees(Math.PI)).toBe(180);expect(normalizeZero(-0)).toBe(0);
     expect(()=>degreesToRadians(Infinity)).toThrow();expect(()=>radiansToDegrees(NaN)).toThrow();
   });

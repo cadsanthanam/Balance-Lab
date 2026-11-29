@@ -1,4 +1,4 @@
-name: Balance Lab Wave 1 core qualification
+name: Balance Lab Wave 2 physical qualification
 on:
   pull_request:
     branches: [main]
@@ -7,8 +7,8 @@ on:
 permissions:
   contents: read
 jobs:
-  wave1:
-    if: github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'wave1/core-foundation')
+  wave2:
+    if: github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'wave2/physical-system')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -27,21 +27,21 @@ jobs:
       - name: Verify exact scoped adoption and locked inputs
         run: |
           set -euo pipefail
-          mkdir -p evidence/wave1
+          mkdir -p evidence/wave2
           test "$(npm --version)" = 10.9.9
           test "$(python -c 'import platform; print(platform.python_version())')" = 3.13.18
-          node scripts/verifyManifest.mjs --stage 1 --preinstall | tee evidence/wave1/baseline.json
+          node scripts/verifyManifest.mjs --stage 2 --preinstall | tee evidence/wave2/baseline.json
       - name: Current registry audits (fail closed)
         run: |
           set -euo pipefail
-          npm audit --package-lock-only --json --audit-level=low > evidence/wave1/npm-audit.json
-          node -e "const a=require('./evidence/wave1/npm-audit.json');if(a.metadata?.vulnerabilities?.total!==0)process.exit(1)"
+          npm audit --package-lock-only --json --audit-level=low > evidence/wave2/npm-audit.json
+          node -e "const a=require('./evidence/wave2/npm-audit.json');if(a.metadata?.vulnerabilities?.total!==0)process.exit(1)"
           python - <<'PY'
           import json, pathlib, urllib.request
           rows=[line.split()[0].split('==') for line in pathlib.Path('research/requirements.lock.txt').read_text().splitlines() if line]
           request=urllib.request.Request('https://api.osv.dev/v1/querybatch',data=json.dumps({'queries':[{'package':{'ecosystem':'PyPI','name':n},'version':v} for n,v in rows]}).encode(),headers={'Content-Type':'application/json'})
           with urllib.request.urlopen(request,timeout=60) as r: result=json.load(r)
-          pathlib.Path('evidence/wave1/python-osv.json').write_text(json.dumps(result))
+          pathlib.Path('evidence/wave2/python-osv.json').write_text(json.dumps(result))
           assert isinstance(result.get('results'),list) and len(result['results'])==len(rows)
           assert all(isinstance(r,dict) and set(r)<= {'vulns'} and not r.get('vulns') for r in result['results'])
           PY
@@ -49,52 +49,52 @@ jobs:
         run: |
           set -euo pipefail
           npm ci --ignore-scripts --strict-peer-deps --engine-strict --no-audit --no-fund
-          npm ls --all --json > evidence/wave1/npm-tree.json
-          npm sbom --sbom-format=cyclonedx > evidence/wave1/npm-sbom.json
+          npm ls --all --json > evidence/wave2/npm-tree.json
+          npm sbom --sbom-format=cyclonedx > evidence/wave2/npm-sbom.json
           python -m venv .venv
           .venv/bin/python -m pip install --require-hashes --only-binary=:all: -r research/requirements.lock.txt
-          .venv/bin/python -m pip check | tee evidence/wave1/pip-check.txt
-          .venv/bin/python -m pip inspect --local > evidence/wave1/pip-inspect.json
+          .venv/bin/python -m pip check | tee evidence/wave2/pip-check.txt
+          .venv/bin/python -m pip inspect --local > evidence/wave2/pip-inspect.json
           .venv/bin/python -c 'import numpy, scipy, sklearn, sympy, pytest; from scipy.linalg import expm; import numpy as np; assert np.allclose(expm(np.zeros((2,2))), np.eye(2))' 
       - name: Actual typecheck, lint and source inventory/import graph
         run: |
           set -euo pipefail
-          npm run typecheck | tee evidence/wave1/typecheck.txt
-          npm run lint | tee evidence/wave1/lint.txt
-          node scripts/verifyManifest.mjs --stage 1 --negative-fixtures | tee evidence/wave1/manifest.json
-      - name: Execute core fixtures
+          npm run typecheck | tee evidence/wave2/typecheck.txt
+          npm run lint | tee evidence/wave2/lint.txt
+          node scripts/verifyManifest.mjs --stage 2 --negative-fixtures | tee evidence/wave2/manifest.json
+      - name: Execute core regression and physical fixtures
         run: |
           set -euo pipefail
-          npm test -- --reporter=verbose | tee evidence/wave1/core-tests.txt
+          npm test -- --reporter=verbose | tee evidence/wave2/core-tests.txt
       - name: Prove failure propagation and release refusal
         run: |
           set -euo pipefail
-          trap 'rm -f tests/unit/wave1-deliberate-failure.test.ts' EXIT
-          printf "import {test,expect} from 'vitest'; test('BL-W1-FAILURE-SENTINEL',()=>expect(1).toBe(2));\n" > tests/unit/wave1-deliberate-failure.test.ts
+          trap 'rm -f tests/unit/wave2-deliberate-failure.test.ts' EXIT
+          printf "import {test,expect} from 'vitest'; test('BL-W2-FAILURE-SENTINEL',()=>expect(1).toBe(2));\n" > tests/unit/wave2-deliberate-failure.test.ts
           set +e
-          npm test -- tests/unit/wave1-deliberate-failure.test.ts > evidence/wave1/intentional-failure.txt 2>&1
+          npm test -- tests/unit/wave2-deliberate-failure.test.ts > evidence/wave2/intentional-failure.txt 2>&1
           code=$?
-          node scripts/verifyManifest.mjs --stage release > evidence/wave1/release-refusal.txt 2>&1
+          node scripts/verifyManifest.mjs --stage release > evidence/wave2/release-refusal.txt 2>&1
           release=$?
           set -e
           test "$code" = 1
-          grep -q 'BL-W1-FAILURE-SENTINEL' evidence/wave1/intentional-failure.txt
+          grep -q 'BL-W2-FAILURE-SENTINEL' evidence/wave2/intentional-failure.txt
           test "$release" != 0
-          grep -q 'Public build prohibited' evidence/wave1/release-refusal.txt
+          grep -q 'Public build prohibited' evidence/wave2/release-refusal.txt
       - name: Preserve cumulative candidate and evidence identities
         if: always()
         run: |
           set -euo pipefail
-          mkdir -p evidence/wave1
-          git archive --format=zip --output=evidence/wave1/Balance-Lab-Wave1-candidate.zip HEAD
-          cd evidence/wave1
-          sha256sum Balance-Lab-Wave1-candidate.zip > Balance-Lab-Wave1-candidate.zip.sha256
+          mkdir -p evidence/wave2
+          git archive --format=zip --output=evidence/wave2/Balance-Lab-Wave2-candidate.zip HEAD
+          cd evidence/wave2
+          sha256sum Balance-Lab-Wave2-candidate.zip > Balance-Lab-Wave2-candidate.zip.sha256
           find . -maxdepth 1 -type f ! -name evidence.sha256 -print0 | sort -z | xargs -0 sha256sum > evidence.sha256
       - name: Upload actual CI evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: balance-lab-wave1-${{ github.run_id }}-${{ github.run_attempt }}
-          path: evidence/wave1/
+          name: balance-lab-wave2-${{ github.run_id }}-${{ github.run_attempt }}
+          path: evidence/wave2/
           if-no-files-found: error
           retention-days: 30
