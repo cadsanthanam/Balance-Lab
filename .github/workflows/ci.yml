@@ -191,3 +191,68 @@ jobs:
           path: evidence/wave4/
           if-no-files-found: error
           retention-days: 30
+
+  wave4-campaign:
+    # Four independent sampling-period shards, 43 oracle configurations / 129 candidate runs each.
+    needs: wave4-candidate
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'wave3a/pid-kernel'
+    strategy:
+      fail-fast: false
+      matrix:
+        period: [5000, 10000, 25000, 50000]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22.23.5'
+          package-manager-cache: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: '3.13.18'
+          check-latest: false
+      - name: Install frozen environments
+        id: install
+        run: |
+          set -euo pipefail
+          mkdir -p evidence/wave4-campaign
+          git rev-parse HEAD > evidence/wave4-campaign/commit.txt
+          npm ci --ignore-scripts --strict-peer-deps --engine-strict --no-audit --no-fund
+          python -m venv .venv
+          .venv/bin/python -m pip install --require-hashes --only-binary=:all: -r research/requirements.lock.txt
+          .venv/bin/python -m pip check
+      - name: Generate independent dense DOP853 oracle shard
+        id: oracle
+        env:
+          PERIOD_US: ${{ matrix.period }}
+        run: |
+          set -euo pipefail
+          PYTHONPATH=research .venv/bin/python research/generate_reference.py --full --period "$PERIOD_US" --output evidence/wave4-campaign/reference.json 2>&1 | tee evidence/wave4-campaign/oracle-generation.txt
+      - name: Compare all three integration profiles, retain failures
+        if: always() && steps.install.outcome == 'success' && (steps.oracle.outcome == 'success' || steps.oracle.outcome == 'failure')
+        run: |
+          set -euo pipefail
+          test -s evidence/wave4-campaign/reference.json
+          cp tests/fixtures/reference.json evidence/wave4-campaign/committed-smoke.json
+          trap 'cp evidence/wave4-campaign/committed-smoke.json tests/fixtures/reference.json' EXIT
+          cp evidence/wave4-campaign/reference.json tests/fixtures/reference.json
+          npm test -- tests/integration/reference.test.ts --reporter=verbose 2>&1 | tee evidence/wave4-campaign/comparison.txt
+      - name: Hash all actual shard evidence
+        if: always()
+        run: |
+          set -euo pipefail
+          mkdir -p evidence/wave4-campaign
+          cd evidence/wave4-campaign
+          find . -maxdepth 1 -type f ! -name evidence.sha256 -print0 | sort -z | xargs -0 sha256sum > evidence.sha256
+      - name: Upload independent reference and comparison evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: balance-lab-campaign-${{ matrix.period }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: evidence/wave4-campaign/
+          if-no-files-found: error
+          retention-days: 30

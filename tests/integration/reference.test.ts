@@ -5,13 +5,14 @@ import type {Result,RunHeader,ExperimentConfig,Gains,ResolvedGain,AntiWindup,Tra
 import {createPlant} from '../../src/physics/plant.js';
 import {analyzeStability} from '../../src/control/stability.js';
 import {discreteDesign} from '../../src/control/gainDesign.js';
+import {searchFixedPeriod} from '../../src/control/fixedDesign.js';
 import {runLane} from '../../src/runtime/runLane.js';
 import {sampleAt,pageCommands} from '../../src/runtime/traceStore.js';
 
 type ReferenceCommand={tUs:number;raw:number;applied:number;integral:number;next:number;branch:string;clipped:boolean;atLimit:boolean};
 type ReferenceResult={reason:'HORIZON_REACHED'|'TILT_LIMIT';time:number;sign:number|null;state:number[];grid:number[][];commands:ReferenceCommand[]};
 type ReferenceCase={config:{physical:number[];tick:number;source:string;mode:string;gains:number[]};result:ReferenceResult|null;diagnostic?:string};
-const oracle=fixture as {schema:string;scope:string;cases:ReferenceCase[]};
+const oracle=fixture as {schema:string;scope:string;period?:number|null;cases:ReferenceCase[]};
 const HASH='2'.repeat(64);
 function get<T>(r:Result<T>):T{if(!r.ok)throw Error(r.detail);return r.value;}
 function header(row:ReferenceCase,hmaxUs:ExperimentConfig['hmaxUs'],index:number):RunHeader{
@@ -47,13 +48,21 @@ function getCommands(t:TraceStore,offset:number){return get(pageCommands(t,offse
 describe('Independent scientific reference campaign',()=>{
  it('fixture scope and no missing oracle cases',()=>{
   expect(oracle.schema).toBe('BL.REFERENCE.CANDIDATE.1');
-  expect(['smoke','full']).toContain(oracle.scope);
-  expect(oracle.cases.length).toBe(oracle.scope==='full'?172:3);
+  expect(['smoke','dense-smoke','full','full-shard']).toContain(oracle.scope);
+  expect(oracle.cases.length).toBe(oracle.scope==='full'?172:oracle.scope==='full-shard'?43:3);
+  if(oracle.scope==='full-shard'){expect([5000,10000,25000,50000]).toContain(oracle.period);expect(oracle.cases.every(c=>c.config.tick===oracle.period)).toBe(true);}
   for(const c of oracle.cases)expect(c.result,c.diagnostic??'missing oracle result').not.toBeNull();
  });
+ const fixedPeriods=new Set<number>();
  for(const [i,c] of oracle.cases.entries()){
-  it('gain parity '+i+' '+c.config.source,()=>{
-   if(c.config.source!=='nominal'&&c.config.source!=='scheduled')return;
+  if(c.config.source==='minimax'&&!fixedPeriods.has(c.config.tick)){
+   fixedPeriods.add(c.config.tick);
+   it('independent minimax winner '+c.config.tick,()=>{
+    const row=get(searchFixedPeriod(c.config.tick)),g=row.gains;
+    for(const [j,v] of [g.kp,g.ki,g.kd].entries())expect(Math.abs(v-c.config.gains[j]!)).toBeLessThanOrEqual(Math.max(1e-7,1e-8*Math.abs(c.config.gains[j]!)));
+   },180000);
+  }
+  if(c.config.source==='nominal'||c.config.source==='scheduled')it('gain parity '+i+' '+c.config.source,()=>{
    const h=header(c,1000,i),p=c.config.source==='nominal'?get(createPlant({modelId:'BL.PENDULUM.FIXED_PIVOT.1',modelVersion:'1.0.0',mpKg:0,hM:.6})):h.resolvedExperiment.plantDefinition;
    const g=get(discreteDesign(p,c.config.tick)).gains;
    for(const [j,v] of [g.kp,g.ki,g.kd].entries())expect(Math.abs(v-c.config.gains[j]!)).toBeLessThanOrEqual(Math.max(1e-7,1e-8*Math.abs(c.config.gains[j]!)));
@@ -67,6 +76,12 @@ describe('Independent scientific reference campaign',()=>{
    if(r.reason==='TILT_LIMIT'){expect(Math.abs(t.terminal.tS-r.time)).toBeLessThanOrEqual(1e-4);expect(t.terminal.event?.residualRad??Infinity).toBeLessThanOrEqual(1e-9);}
    else expect(t.terminal.tS).toBe(8);
    const common=Math.min(t.terminal.tS,r.time);
+   if(oracle.scope!=='smoke'){
+    const times=new Set(r.grid.map(row=>row[0]));
+    for(let us=0;us/1e6<=r.time;us+=1000)expect(times.has(us/1e6),'missing 1 ms oracle tick '+us).toBe(true);
+    const commands=new Set(r.commands.map(row=>row.tUs));
+    for(let us=0;us/1e6<r.time;us+=c.config.tick)expect(commands.has(us),'missing oracle command '+us).toBe(true);
+   }
    let checked=0,maxTheta=0,maxOmega=0;
    for(const [time,theta,omega] of r.grid){
     if(time===undefined||theta===undefined||omega===undefined)throw Error('Malformed oracle grid row');
@@ -74,6 +89,7 @@ describe('Independent scientific reference campaign',()=>{
     const x=get(sampleAt(t,time)).state;
     maxTheta=Math.max(maxTheta,Math.abs(x[0]-theta));maxOmega=Math.max(maxOmega,Math.abs(x[1]-omega));checked++;
    }
+   console.info('BL_REFERENCE_RESULT '+JSON.stringify({case:i,period:c.config.tick,source:c.config.source,mode:c.config.mode,hmaxUs:step,scope:oracle.scope,checked,maxTheta,maxOmega,candidateTerminalS:t.terminal.tS,oracleTerminalS:r.time,reason:r.reason}));
    expect(checked).toBeGreaterThanOrEqual(2);
    expect(maxTheta).toBeLessThanOrEqual(1e-4);expect(maxOmega).toBeLessThanOrEqual(1e-3);
    if(r.reason==='TILT_LIMIT')expect(Math.abs(t.terminal.lastState[0]-r.state[0]!)).toBeLessThanOrEqual(1e-9);
