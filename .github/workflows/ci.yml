@@ -98,3 +98,96 @@ jobs:
           path: evidence/wave2/
           if-no-files-found: error
           retention-days: 30
+
+  wave4-candidate:
+    # Diagnostic qualification only. Does not extend the historical W2 gate or authorize release.
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'wave3a/pid-kernel'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22.23.5'
+          package-manager-cache: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: '3.13.18'
+          check-latest: false
+      - name: Verify frozen owners, locked inputs and explicit candidate scope
+        run: |
+          set -euo pipefail
+          mkdir -p evidence/wave4
+          git rev-parse HEAD > evidence/wave4/commit.txt
+          node --version > evidence/wave4/node.txt
+          npm --version > evidence/wave4/npm.txt
+          python --version > evidence/wave4/python.txt
+          test "$(npm --version)" = 10.9.9
+          python - <<'PY'
+          import hashlib,json,pathlib,subprocess
+          baseline='460eecac567b12cb5bd76448bf527a1b1c4ba9bf'
+          record=pathlib.Path('docs/ADOPTED_BASELINE.json')
+          assert record.read_bytes()==subprocess.check_output(['git','show',baseline+':'+str(record)])
+          r=json.loads(record.read_bytes())
+          for item in r['owners']:
+              assert hashlib.sha256(pathlib.Path(item['path']).read_bytes()).hexdigest()==item['sha256']
+          for name,key in [('package-lock.json','npmLockSha256'),('research/requirements.lock.txt','pythonLockSha256')]:
+              assert hashlib.sha256(pathlib.Path(name).read_bytes()).hexdigest()==r['toolchain'][key]
+          import csv
+          manifest=list(csv.DictReader(pathlib.Path('docs/BL_FILE_BUILD_MANIFEST.csv').open()))
+          expected={x['path'] for x in manifest if int(x['wave'])<=4}
+          actual=set(subprocess.check_output(['git','ls-files','-z']).decode().strip('\x00').split('\x00'))
+          missing=expected-actual
+          assert not actual-expected, sorted(actual-expected)
+          assert missing=={'models/fixed-minimax.json'},sorted(missing)
+          pathlib.Path('evidence/wave4/scope.json').write_text(json.dumps({'candidateOnly':True,'gates':'OPEN','missing':sorted(missing),'tracked':len(actual)}))
+          PY
+      - name: Locked JavaScript installation
+        id: jsinstall
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts --strict-peer-deps --engine-strict --no-audit --no-fund 2>&1 | tee evidence/wave4/npm-ci.txt
+      - name: Typecheck cumulative source
+        if: always() && steps.jsinstall.outcome == 'success'
+        run: |
+          set -euo pipefail
+          npm run typecheck 2>&1 | tee evidence/wave4/typecheck.txt
+      - name: Lint cumulative source
+        if: always() && steps.jsinstall.outcome == 'success'
+        run: |
+          set -euo pipefail
+          npm run lint 2>&1 | tee evidence/wave4/lint.txt
+      - name: Execute cumulative tests including independent smoke parity
+        if: always() && steps.jsinstall.outcome == 'success'
+        run: |
+          set -euo pipefail
+          npm test -- --reporter=verbose 2>&1 | tee evidence/wave4/typescript-tests.txt
+      - name: Independent locked Python reference tests
+        if: always()
+        run: |
+          set -euo pipefail
+          mkdir -p evidence/wave4
+          python -m venv .venv
+          .venv/bin/python -m pip install --require-hashes --only-binary=:all: -r research/requirements.lock.txt 2>&1 | tee evidence/wave4/python-install.txt
+          .venv/bin/python -m pip check | tee evidence/wave4/pip-check.txt
+          PYTHONPATH=research .venv/bin/python -m pytest -q research/tests/test_reference.py 2>&1 | tee evidence/wave4/python-tests.txt
+          PYTHONPATH=research .venv/bin/python research/generate_reference.py --output evidence/wave4/regenerated-smoke.json
+      - name: Preserve candidate and actual evidence
+        if: always()
+        run: |
+          set -euo pipefail
+          mkdir -p evidence/wave4
+          git archive --format=zip --output=evidence/wave4/Balance-Lab-Wave4-candidate.zip HEAD
+          cd evidence/wave4
+          find . -maxdepth 1 -type f ! -name evidence.sha256 -print0 | sort -z | xargs -0 sha256sum > evidence.sha256
+      - name: Upload candidate evidence even on failure
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: balance-lab-wave4-${{ github.run_id }}-${{ github.run_attempt }}
+          path: evidence/wave4/
+          if-no-files-found: error
+          retention-days: 30
