@@ -107,7 +107,7 @@ export function polynomialRoots(c:readonly number[]):Result<readonly Root[]>{
     }else{const u=Math.cbrt(-q/2);roots=[real(2*u),real(-u),real(-u)];}
     roots=roots.map(z=>({re:z.re-a/3,im:z.im}));
   }
-  roots=roots.map(z=>({re:z.re*L||0,im:z.im*L||0}));
+  roots=roots.map(z=>({re:z.re*L===0?0:z.re*L,im:z.im*L===0?0:z.im*L}));
   if(roots.some(z=>!Number.isFinite(z.re)||!Number.isFinite(z.im)))return fail('Nonfinite root');
   const full=[1,...c];
   for(const z of roots){
