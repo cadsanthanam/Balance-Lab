@@ -4,9 +4,9 @@ export type Matrix=readonly (readonly number[])[];
 const fail=(detail:string):Result<never>=>({ok:false,code:'DESIGN_FAILURE',detail,field:null});
 const ok=<T>(value:T):Result<T>=>({ok:true,value});
 const allFinite=(a:Matrix)=>a.every(r=>r.every(Number.isFinite));
-const square=(a:Matrix)=>Array.isArray(a)&&(a.length===2||a.length===3)&&a.every(r=>Array.isArray(r)&&r.length===a.length&&Array.from(r).every(Number.isFinite));
+const square=(a:Matrix)=>Array.isArray(a)&&(a.length===2||a.length===3)&&Array.from(a).every(r=>Array.isArray(r)&&r.length===a.length&&Array.from(r).every(Number.isFinite));
 const freeze=(a:Matrix):Matrix=>Object.freeze(a.map(r=>Object.freeze([...r])));
-const identity=(n:number)=>Array.from({length:n},(_,i)=>Array.from({length:n},(_,j)=>i===j?1:0));
+const identity=(n:number):number[][]=>Array.from({length:n},(_,i)=>Array.from({length:n},(_,j)=>i===j?1:0));
 const norm=(a:Matrix)=>Math.max(...a.map(r=>r.reduce((s,x)=>s+Math.abs(x),0)));
 function product(a:Matrix,b:Matrix):number[][]{
   return a.map(r=>r.map((_,j)=>r.reduce((s,x,k)=>s+x*b[k]![j]!,0)));
