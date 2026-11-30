@@ -36,7 +36,7 @@ def test_singleton(cases):
 @pytest.mark.parametrize("name,status,t",[
     ("inclusive-band","SETTLED",0),("exact-dwell","SETTLED",.5),
     ("short-dwell","NOT_SETTLED",None),("simultaneous-band-entry","SETTLED",.5),
-    ("irrational-band-entry","SETTLED",.5),("post-relative","RECOVERED",.5),
+    ("irrational-band-entry","SETTLED",math.sqrt(1/8)),("post-relative","RECOVERED",.5),
     ("late-exit","NOT_SETTLED",None),("outside-band","NOT_SETTLED",None),
     ("band-tangent","SETTLED",0)])
 def test_timing(cases,name,status,t):

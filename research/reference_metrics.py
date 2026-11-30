@@ -293,7 +293,7 @@ def fixture_cases():
     yield case("exact-dwell",[segment(0.,1.,(a+1/128,-1/64,0.,0.),z)],[cmd(0.,1.,0.,0.)],0.,1.)
     yield case("short-dwell",[segment(0.,1.,(a+1/128,-1/64,0.,0.),z)],[cmd(0.,1.,0.,0.)],0.,.999999)
     yield case("simultaneous-band-entry",[segment(0.,1.,(a+1/128,-1/64,0.,0.),(b+1/32,-1/16,0.,0.))],[cmd(0.,1.)],0.,1.)
-    yield case("irrational-band-entry",[segment(0.,1.,(a+1/128,0.,-1/32,0.),z)],[cmd(0.,1.)],0.,1.)
+    yield case("irrational-band-entry",[segment(0.,1.,(a+1/256,0.,-1/32,0.),z)],[cmd(0.,1.)],0.,1.)
     yield case("post-relative",[segment(2.75,1.,(a+1/128,-1/64,0.,0.),z)],[cmd(2.75,3.75)],2.75,3.75,"POST")
     yield case("late-exit",[segment(0.,.75,z,z),segment(.75,.25,(0.,1/16,0.,0.),z,1)],[cmd(0.,.75,0.,0.),cmd(.75,1.,2.,2.)],0.,1.)
     yield case("command-boundary",[segment(0.,.5,(.01,0.,0.,0.),(1/32,0.,0.,0.),d=1.),segment(.5,.5,(.01,0.,0.,0.),(1/32,0.,0.,0.),1,d=-1.)],[cmd(0.,.5,3.,2.),cmd(.5,1.,-1.,-1.)],.5,1.)

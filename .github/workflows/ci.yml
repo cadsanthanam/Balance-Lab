@@ -182,7 +182,11 @@ jobs:
         run: |
           set -euo pipefail
           PYTHONPATH=research .venv/bin/python research/reference_metrics.py --output evidence/wave4/metric-oracle.json
-          BL_METRIC_ORACLE="$PWD/evidence/wave4/metric-oracle.json" npm test -- tests/unit/metrics.test.ts --reporter=verbose 2>&1 | tee evidence/wave4/metric-parity.txt
+          cp tests/fixtures/reference.json evidence/wave4/original-reference.json
+          trap 'cp evidence/wave4/original-reference.json tests/fixtures/reference.json' EXIT
+          cp evidence/wave4/metric-oracle.json tests/fixtures/reference.json
+          npm test -- tests/unit/metrics.test.ts --reporter=verbose 2>&1 | tee evidence/wave4/metric-parity.txt
+          test "$(grep -c 'BL_METRIC_ORACLE_CASE {' evidence/wave4/metric-parity.txt)" = 15
       - name: Preserve candidate and actual evidence
         if: always()
         run: |

@@ -206,15 +206,13 @@ describe('Analysis over admitted closed-loop traces',()=>{
 
 // Wave 5E: actual Python-generated symbolic oracle; generated file is evidence,
 // not a tracked golden snapshot. Mandatory in the dedicated CI parity step.
-import {readFileSync} from 'node:fs';
-import {env} from 'node:process';
+import metricFixture from '../fixtures/reference.json';
 type OracleRow={status:string;value:number|null};
 type OracleCase={name:string;segments:Segment[];commands:{t0:number;t1:number;raw:number;applied:number;clipped:boolean;at_limit:boolean}[];start:number;end:number;kind:'INITIAL'|'POST';state:State|null;mp:number;height:number;metrics:Record<string,OracleRow>;timing:{status:string;valueS:number|null}|null};
-const oraclePath=env.BL_METRIC_ORACLE;
-describe.skipIf(!oraclePath)('Independent symbolic Python metric parity',()=>{
+const metricOracle=metricFixture as unknown as {schema:string;sourceSha256:string;cases:OracleCase[]};
+describe.skipIf(metricOracle.schema!=='BL.METRIC.ORACLE.CANDIDATE.1')('Independent symbolic Python metric parity',()=>{
  it('all generated metric and timing rows match the independent oracle',async()=>{
-  if(!oraclePath)throw Error('Missing Python metric oracle');
-  const data=JSON.parse(readFileSync(oraclePath,'utf8')) as {schema:string;sourceSha256:string;cases:OracleCase[]};
+  const data=metricOracle;
   expect(data.schema).toBe('BL.METRIC.ORACLE.CANDIDATE.1');expect(data.sourceSha256).toMatch(/^[0-9a-f]{64}$/);expect(data.cases).toHaveLength(15);
   let compared=0;
   for(const c of data.cases){
