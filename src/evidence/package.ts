@@ -1,12 +1,12 @@
 /** BL07 §14: restricted ZIP32, bounded raw DEFLATE, immutable scientific evidence. */
-import {deflateSync} from 'fflate';
+import {Deflate} from 'fflate';
 import type {ExperimentResult,ComparisonView,LaneResult,TraceStore,Result} from '../core/contracts.js';
 import {sha256} from '../core/sha256.js';
 import {analyzeTrace} from '../analysis/metrics.js';
 import {deriveSubset} from '../analysis/comparison.js';
 import {CSV_HEADERS,encodeCsv,decodeCsv,numberCell,integerCell,booleanCell,check,capacity,cancel,checkpoint,evidenceFailure,EvidenceError,MEMBER_LIMIT} from './csv.js';
 import type {CsvHooks,Cell} from './csv.js';
-import {json,decodeJson,parseManifest,verifyMembers,verifyPreflight,parseLaneHeader,parseMetrics,parseTrace,verifyMetrics,same,take,freeze,mediaType,allowedPath,EMPTY_ENV,keys} from './schema.js';
+import {json,decodeJson,parseManifest,verifyMembers,verifyPreflight,expectedPaths,parseLaneHeader,parseMetrics,parseTrace,verifyMetrics,same,take,freeze,mediaType,allowedPath,EMPTY_ENV,keys} from './schema.js';
 import type {Manifest,EvidenceContext,Environment,LaneHeader,MetricsRecord} from './schema.js';
 const MiB=1024*1024,ZIP_LIMIT=32*MiB,TOTAL_LIMIT=96*MiB,IO_LIMIT=96*MiB;
 const encoder=new TextEncoder(),decoder=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true});
@@ -105,25 +105,49 @@ function directory(bytes:Uint8Array):Entry[]{
  }
  check(cursor===start,'Orphan local data');capacity(bytes.length+entries.reduce((a,e)=>a+(e.method===8?e.size:0),0)<=IO_LIMIT,'ZIP extraction memory reservation exceeded');return entries;
 }
+async function extract(bytes:Uint8Array,e:Entry,h:CsvHooks):Promise<Uint8Array>{
+ await checkpoint(h);const input=bytes.subarray(e.start,e.start+e.compressed),raw=e.method===0?input:await inflateBounded(input,e.size,h);
+ check(crc32(raw)===e.crc,'ZIP CRC mismatch: '+e.name);return raw;
+}
 export async function unpackZip(bytes:Uint8Array,h:CsvHooks={}):Promise<Map<string,Uint8Array>>{
- const entries=directory(bytes),out=new Map<string,Uint8Array>();
- // Manifest first; physical bytes are still bounded even for adversarial declared sizes.
- for(const e of [...entries].sort((a,b)=>Number(b.name==='manifest.json')-Number(a.name==='manifest.json'))){
-  await checkpoint(h);const input=bytes.subarray(e.start,e.start+e.compressed),raw=e.method===0?input:await inflateBounded(input,e.size,h);
-  check(crc32(raw)===e.crc,'ZIP CRC mismatch: '+e.name);out.set(e.name,raw);
- }return out;
+ const out=new Map<string,Uint8Array>();for(const e of directory(bytes))out.set(e.name,await extract(bytes,e,h));return out;
+}
+/** Manifest schema and member declarations are checked before inflating nonmanifest payloads. */
+async function unpackEvidence(bytes:Uint8Array,ctx:EvidenceContext,h:CsvHooks):Promise<Map<string,Uint8Array>>{
+ const entries=directory(bytes),manifest=entries.find(e=>e.name==='manifest.json');check(manifest,'Missing manifest');
+ capacity(manifest.size<=2*MiB,'Manifest exceeds metadata budget');
+ const raw=await extract(bytes,manifest,h),m=parseManifest(decodeJson(raw),ctx),canonical=json(m);
+ check(raw.length===canonical.length&&raw.every((v,i)=>v===canonical[i]),'Noncanonical manifest');
+ check(same(entries.map(e=>e.name).sort(),expectedPaths(m)),'Unexpected or missing ZIP member');
+ const out=new Map<string,Uint8Array>([['manifest.json',raw]]);
+ for(const x of m.members){
+  const e=entries.find(v=>v.name===x.path);check(e&&e.size===x.bytes,'Declared member length mismatch');
+  const b=await extract(bytes,e,h);check(sha256(b)===x.sha256,'Member digest mismatch: '+x.path);out.set(x.path,b);
+ }
+ return out;
+}
+async function compress(raw:Uint8Array,budget:number,h:CsvHooks):Promise<Uint8Array|null>{
+ // Stream in bounded chunks, retain compressed bytes only while they are beneficial.
+ if(raw.length<32)return null;
+ let n=0,beneficial=true;const chunks:Uint8Array[]=[];
+ const stream=new Deflate({level:6},(chunk)=>{if(!beneficial)return;n+=chunk.length;if(n>=raw.length||n>budget){beneficial=false;chunks.length=0;return;}chunks.push(chunk);});
+ for(let i=0;i<raw.length&&beneficial;i+=65536){await checkpoint(h);stream.push(raw.subarray(i,Math.min(i+65536,raw.length)),i+65536>=raw.length);}
+ if(!beneficial)return null;
+ capacity(2*n<=budget,'Compressed member staging budget exceeded');const out=new Uint8Array(n);let pos=0;for(const c of chunks){out.set(c,pos);pos+=c.length;}return out;
 }
 export async function packZip(files:ReadonlyMap<string,Uint8Array>,h:CsvHooks={}):Promise<Uint8Array>{
  check(files.size>0&&files.size<=64,'Invalid ZIP member count');
  const local:Uint8Array[]=[],central:Uint8Array[]=[];let offset=0,cdSize=0,total=0;
+ const rawTotal=[...files.values()].reduce((sum,b)=>sum+b.length,0);capacity(rawTotal<=TOTAL_LIMIT,'ZIP aggregate limit');
  const record=(n:number)=>{const bytes=new Uint8Array(n);return {bytes,v:new DataView(bytes.buffer)};};
  for(const [name,raw] of files){
   await checkpoint(h);check(allowedPath(name),'Unexpected ZIP member path');capacity(raw.length<=MEMBER_LIMIT&&(total+=raw.length)<=TOTAL_LIMIT,'ZIP payload limit');
-  const nm=encoder.encode(name),crc=crc32(raw),compressed=deflateSync(raw,{level:6}),method=compressed.length<raw.length?8:0,data=method===8?compressed:raw;
+  const nm=encoder.encode(name),crc=crc32(raw),budget=IO_LIMIT-rawTotal-offset-cdSize-2*MiB;
+  capacity(budget>0,'ZIP staging budget exceeded');const compressed=await compress(raw,Math.floor(budget/2),h),method=compressed?8:0,data=compressed??raw;
   const a=record(30+nm.length),b=record(46+nm.length),v=a.v,w=b.v;
   v.setUint32(0,0x04034b50,true);v.setUint16(4,20,true);v.setUint16(8,method,true);v.setUint16(12,33,true);v.setUint32(14,crc,true);v.setUint32(18,data.length,true);v.setUint32(22,raw.length,true);v.setUint16(26,nm.length,true);a.bytes.set(nm,30);
   w.setUint32(0,0x02014b50,true);w.setUint16(4,20,true);w.setUint16(6,20,true);w.setUint16(10,method,true);w.setUint16(14,33,true);w.setUint32(16,crc,true);w.setUint32(20,data.length,true);w.setUint32(24,raw.length,true);w.setUint16(28,nm.length,true);w.setUint32(42,offset,true);b.bytes.set(nm,46);
-  local.push(a.bytes,data);central.push(b.bytes);offset+=a.bytes.length+data.length;cdSize+=b.bytes.length;capacity(offset+cdSize+22<=ZIP_LIMIT,'Compressed ZIP limit');
+  local.push(a.bytes,data);central.push(b.bytes);offset+=a.bytes.length+data.length;cdSize+=b.bytes.length;capacity(offset+cdSize+22<=ZIP_LIMIT&&rawTotal+offset+cdSize+22<=IO_LIMIT,'Compressed ZIP or staging limit');
  }
  capacity(total+2*(offset+cdSize+22)<=IO_LIMIT,'ZIP output memory reservation exceeded');
  const e=record(22);e.v.setUint32(0,0x06054b50,true);e.v.setUint16(8,files.size,true);e.v.setUint16(10,files.size,true);e.v.setUint32(12,cdSize,true);e.v.setUint32(16,offset,true);
@@ -158,7 +182,7 @@ export async function exportEvidence(result:ExperimentResult,ctx:EvidenceContext
   }
   add('summary.csv',await encodeCsv(CSV_HEADERS.summary,summary(result),344,h));add('README.txt',encoder.encode(README));if(view)add('subset.json',json(view));
   const m:Manifest={schemaId:'BL.EVIDENCE.1',schemaVersion:'1.0.0',baselineManifestSha256:ctx.baselineManifestSha256,artifactManifestSha256:ctx.artifactManifestSha256,environment,requestId:result.requestId,requestHash:result.requestHash,reproductionHash:result.reproductionHash,config:result.config,resolvedExperiment:result.resolvedExperiment,comparisonStatus:result.comparisonStatus,diagnostics:result.diagnostics,engineBuildId:result.engineBuildId,analysisStatus:result.analysisStatus,analysisDiagnostic:result.analysisDiagnostic,lanes:result.lanes.map(l=>({laneId:l.laneId,hasTrace:l.trace!==null,preflight:l.preflight,stability:l.stability})),view:view?{subsetId:view.subsetId,laneIds:view.laneIds,commonWindow:view.commonWindow}:null,members:[...files].sort(([a],[b])=>a<b?-1:a>b?1:0).map(([path,b])=>({path,bytes:b.length,sha256:sha256(b),mediaType:mediaType(path)}))};
-  add('manifest.json',json(m));await validateMembers(files,ctx,h);const bytes=await packZip(files,h);cancel(h);
+  add('manifest.json',json(m));await validateMembers(files,ctx,h,result);const bytes=await packZip(files,h);cancel(h);
   return {ok:true,value:Object.freeze({bytes,filename:'balance-lab-'+(result.reproductionHash??result.requestHash).slice(0,12)+'-evidence.zip',sha256:sha256(bytes)})};
  }catch(e){return evidenceFailure(e);}
 }
@@ -175,12 +199,13 @@ async function traceColumns(l:LaneHeader,files:ReadonlyMap<string,Uint8Array>,p:
  return parseTrace(l,{states,segments,commandNumbers,commandFlags},decodeJson(files.get(p+'markers.json')!),decodeJson(files.get(p+'terminal.json')!));
 }
 export type ImportedEvidence=Readonly<{result:ExperimentResult;subset:ComparisonView|null;imported:true}>;
-async function validateMembers(files:ReadonlyMap<string,Uint8Array>,ctx:EvidenceContext,h:CsvHooks):Promise<ImportedEvidence>{
+async function validateMembers(files:ReadonlyMap<string,Uint8Array>,ctx:EvidenceContext,h:CsvHooks,original?:ExperimentResult):Promise<ImportedEvidence>{
  const mb=files.get('manifest.json');check(mb,'Missing manifest');const m=parseManifest(decodeJson(mb),ctx);const canonical=json(m);check(mb.length===canonical.length&&mb.every((v,i)=>v===canonical[i]),'Noncanonical manifest');verifyMembers(m,files);await verifyPreflight(m,ctx,h);
  const lanes:LaneResult[]=[];
  for(const [i,d] of m.lanes.entries()){
   await checkpoint(h);const p='lanes/'+d.laneId+'/',l=parseLaneHeader(decodeJson(files.get(p+'header.json')!),m,i),metrics=parseMetrics(decodeJson(files.get(p+'metrics.json')!),l);
-  const trace=d.hasTrace?await traceColumns(l,files,p,m.config.lanes[i]!.gainSpec.sourceId,h):null;
+  const own=original?.lanes[i]?.trace;
+  const trace=d.hasTrace?(own?parseTrace(l,{states:own.states,segments:own.segments,commandNumbers:own.commandNumbers,commandFlags:own.commandFlags},decodeJson(files.get(p+'markers.json')!),decodeJson(files.get(p+'terminal.json')!)):await traceColumns(l,files,p,m.config.lanes[i]!.gainSpec.sourceId,h)):null;
   const {traceHeader:th,counts,eventDiagnostics,...metadata}=l;void th;void counts;void eventDiagnostics;
   lanes.push({...metadata,...metrics,trace});
  }
@@ -207,5 +232,5 @@ async function validateMembers(files:ReadonlyMap<string,Uint8Array>,ctx:Evidence
  cancel(h);return Object.freeze({result,subset,imported:true});
 }
 export async function importEvidence(bytes:Uint8Array,ctx:EvidenceContext,h:CsvHooks={}):Promise<Result<ImportedEvidence>>{
- try{cancel(h);return {ok:true,value:await validateMembers(await unpackZip(bytes,h),ctx,h)};}catch(e){return evidenceFailure(e);}
+ try{cancel(h);return {ok:true,value:await validateMembers(await unpackEvidence(bytes,ctx,h),ctx,h)};}catch(e){return evidenceFailure(e);}
 }

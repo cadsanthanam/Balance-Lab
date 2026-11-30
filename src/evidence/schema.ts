@@ -50,7 +50,7 @@ export function parseManifest(v:unknown,ctx:EvidenceContext):Manifest{
  if(m.engineBuildId!==ctx.engineBuildId||m.baselineManifestSha256!==ctx.baselineManifestSha256||m.artifactManifestSha256!==ctx.artifactManifestSha256)throw new EvidenceError('INCOMPATIBLE_ARTIFACT','Evidence build, baseline or artifact differs');
  check([m.engineBuildId,m.baselineManifestSha256,m.artifactManifestSha256,m.requestHash].every(isSha256)&&(m.reproductionHash===null||isSha256(m.reproductionHash))&&text(m.requestId)&&m.requestId.length>0,'Invalid evidence identity');
  keys(m.environment,'browserFamily browserVersion osFamily osVersion');check(Object.values(m.environment).every(nullableText),'Invalid environment metadata');
- check(analysis(m.analysisStatus)&&nullableText(m.analysisDiagnostic)&&['COMPLETE','INCOMPLETE','REJECTED'].includes(m.comparisonStatus)&&Array.isArray(m.diagnostics)&&m.diagnostics.length<=128&&m.diagnostics.every(text),'Invalid result status');
+ check(analysis(m.analysisStatus)&&nullableText(m.analysisDiagnostic)&&(m.analysisStatus!=='INCOMPLETE'||typeof m.analysisDiagnostic==='string'&&m.analysisDiagnostic.length>0)&&['COMPLETE','INCOMPLETE','REJECTED'].includes(m.comparisonStatus)&&Array.isArray(m.diagnostics)&&m.diagnostics.length<=128&&m.diagnostics.every(text),'Invalid result status');
  const config=take(validateExperimentConfig(m.config));check(same(config,m.config),'Config normalization mismatch');
  check(Array.isArray(m.lanes)&&m.lanes.length===config.lanes.length,'Incorrect lane count');
  for(const [i,l] of m.lanes.entries()){keys(l,'laneId hasTrace preflight stability');check(l.laneId===config.lanes[i]!.laneId&&typeof l.hasTrace==='boolean','Invalid lane declaration');}
@@ -74,7 +74,7 @@ export async function verifyPreflight(m:Manifest,ctx:EvidenceContext,h:CsvHooks)
 export function parseLaneHeader(v:unknown,m:Manifest,index:number):LaneHeader{
  keys(v,'laneId preflight executionStatus terminalReason executionDiagnostic stability analysisStatus analysisDiagnostic traceHeader counts eventDiagnostics');
  const l=v as unknown as LaneHeader,decl=m.lanes[index]!;
- check(l.laneId===decl.laneId&&same(l.preflight,decl.preflight)&&same(l.stability,decl.stability)&&analysis(l.analysisStatus)&&nullableText(l.analysisDiagnostic)&&nullableText(l.executionDiagnostic),'Lane metadata mismatch');
+ check(l.laneId===decl.laneId&&same(l.preflight,decl.preflight)&&same(l.stability,decl.stability)&&analysis(l.analysisStatus)&&nullableText(l.analysisDiagnostic)&&(l.analysisStatus!=='INCOMPLETE'||typeof l.analysisDiagnostic==='string'&&l.analysisDiagnostic.length>0)&&nullableText(l.executionDiagnostic),'Lane metadata mismatch');
  check(['NOT_EXECUTED','TERMINATED','INCOMPLETE'].includes(l.executionStatus)&&(l.terminalReason===null||reasons.includes(l.terminalReason)),'Invalid lane outcome');
  check(Array.isArray(l.eventDiagnostics)&&l.eventDiagnostics.length<=128,'Invalid event diagnostics');
  if(decl.hasTrace){
@@ -84,8 +84,8 @@ export function parseLaneHeader(v:unknown,m:Manifest,index:number):LaneHeader{
   keys(l.counts,'acceptedSteps normalAttempts diagnosticSteps investigations stateCount segmentCount commandCount');
   const c=l.counts!;check(Object.values(c).every(n=>Number.isSafeInteger(n)&&n>=0)&&c.stateCount===c.segmentCount+1&&c.acceptedSteps===c.segmentCount,'Invalid trace counts');
   capacity(c.stateCount<=32001&&c.segmentCount<=32000&&c.commandCount<=1600&&c.normalAttempts<=32004&&c.diagnosticSteps<=768&&c.investigations<=128,'Trace count limit');
-  check(l.preflight.status==='ACCEPTED'&&l.executionStatus!=='NOT_EXECUTED'&&l.terminalReason!==null&&l.eventDiagnostics.length===c.investigations,'Invalid trace execution status');
- }else check(l.traceHeader===null&&l.counts===null&&l.eventDiagnostics.length===0&&((l.executionStatus==='NOT_EXECUTED'&&l.terminalReason===null)||(l.executionStatus==='INCOMPLETE'&&l.terminalReason==='ENGINE_FAULT')),'Absent trace outcome mismatch');
+  check(l.preflight.status==='ACCEPTED'&&l.executionStatus!=='NOT_EXECUTED'&&l.terminalReason!==null&&(l.executionStatus==='TERMINATED')===(l.terminalReason==='HORIZON_REACHED'||l.terminalReason==='TILT_LIMIT')&&l.analysisStatus!=='NOT_APPLICABLE'&&l.eventDiagnostics.length===c.investigations,'Invalid trace execution status');
+ }else check(l.traceHeader===null&&l.counts===null&&l.eventDiagnostics.length===0&&((l.executionStatus==='NOT_EXECUTED'&&l.terminalReason===null&&l.analysisStatus==='NOT_APPLICABLE')||(l.executionStatus==='INCOMPLETE'&&l.terminalReason==='ENGINE_FAULT'&&l.analysisStatus==='NOT_RUN')),'Absent trace outcome mismatch');
  return l;
 }
 function window(v:unknown,id:string):void{keys(v,'id startS endS durationS');check(v.id===id&&typeof v.startS==='number'&&typeof v.endS==='number'&&typeof v.durationS==='number'&&v.startS>=0&&v.endS<=8&&v.endS>=v.startS&&v.durationS===v.endS-v.startS,'Invalid metric window');}
@@ -105,7 +105,7 @@ export function parseMetrics(v:unknown,l:LaneHeader):MetricsRecord{
  check(r.analysisStatus===l.analysisStatus&&r.analysisDiagnostic===l.analysisDiagnostic&&Array.isArray(r.metrics)&&r.metrics.length<=84,'Metric record status mismatch');
  const unique=new Set<string>();for(const x of r.metrics){metric(x);const k=x.windowId+':'+x.id;check(!unique.has(k),'Duplicate metric');unique.add(k);}
  timing(r.initialSettling,'INITIAL');timing(r.recovery,'POST');
- if(!l.traceHeader)check(r.metrics.length===0&&r.initialSettling===null&&r.recovery===null,'No-trace lane contains physical metrics');
+ if(!l.traceHeader||l.analysisStatus==='NOT_RUN')check(r.metrics.length===0&&r.initialSettling===null&&r.recovery===null,'No-trace or not-run lane contains physical metrics');
  return r;
 }
 export function parseTrace(l:LaneHeader,columns:Pick<TraceStore,'states'|'segments'|'commandNumbers'|'commandFlags'>,markers:unknown,terminal:unknown):TraceStore{
@@ -113,7 +113,7 @@ export function parseTrace(l:LaneHeader,columns:Pick<TraceStore,'states'|'segmen
  for(const m of markers)keys(m,'tUs kind amplitudeNm');
  keys(terminal,'reason tS lastState diagnostic event');
  const t=terminal as unknown as Terminal;check(t.reason===l.terminalReason&&nullableText(t.diagnostic),'Terminal mismatch');
- if(t.event){keys(t.event,'sign residualRad segmentIndex qualityFlags root investigationIndex refinementReports');keys(t.event.root,'loQ hiQ representativeQ exact');}
+ if(t.event){keys(t.event,'sign residualRad segmentIndex qualityFlags root investigationIndex refinementReports');keys(t.event.root,'loQ hiQ representativeQ exact');for(const r of t.event.refinementReports)keys(r,'substeps status found tEventS sign minBoundaryDistanceRad agreement diagnostic');}
  for(const d of l.eventDiagnostics){keys(d,'trialStartS trialDtS originalStatus originalEventS originalSign originalMinBoundaryDistanceRad originalDiagnostic refinements disposition dispositionDiagnostic diagnosticAttempts');for(const r of d.refinements)keys(r,'substeps status found tEventS sign minBoundaryDistanceRad agreement diagnostic');}
  return take(validateTrace({header:l.traceHeader!,counts:l.counts!,...columns,markers:markers as Marker[],terminal:t,eventDiagnostics:l.eventDiagnostics}));
 }
