@@ -355,3 +355,45 @@ def test_q_lifecycle_and_denial(monkeypatch):
     monkeypatch.setattr(qm.np.random,"Generator",forbidden)
     for stage in ("train-validation","locked-test"):
         with pytest.raises(PermissionError):qm.require_registered(stage)
+
+
+def test_q_constructed_500_row_schema_never_locked_rng(monkeypatch):
+    def forbidden(*args,**kw):raise AssertionError("locked RNG touched")
+    monkeypatch.setattr(qm.np.random,"Generator",forbidden)
+    raw,rows=q_partition("TEST") # deliberately constructed coordinates, not locked data
+    r=qm.gain_report("TEST",q_binding(),raw,d.sha(raw),rows,rows)
+    assert r["plannedCount"]==500 and r["actualCount"]==500 and r["outcome"]=="PASS"
+    assert r["stage"]=="VALIDATED_LOCKED"
+
+def test_q_mean_gate_independent_and_coverage_mean_descriptive(q_validation):
+    raw,base=q_validation;rows=list(base)
+    for i in range(67):
+        r=base[i];rows[i]=qm.gain_row(r["rowId"],r["rawFeatures"]["mpKg"],.45,r["target"],[25.75,6.,2.])
+    report=qm.gain_report("VALIDATION",q_binding(),raw,d.sha(raw),rows,base)
+    assert report["summary"]["perGain"][0]["maxRelativeAbs"]==.03
+    assert report["summary"]["perGain"][0]["meanRelativeAbs"]>.005 and report["outcome"]=="FAIL"
+    raw,base=q_partition("COVERAGE")
+    rows=[qm.gain_row(r["rowId"],r["rawFeatures"]["mpKg"],r["rawFeatures"]["hM"],r["target"],[25.5,6.,2.]) for r in base]
+    report=qm.gain_report("COVERAGE",q_binding(),raw,d.sha(raw),rows,base)
+    assert report["summary"]["perGain"][0]["meanRelativeAbs"]==.02 and report["outcome"]=="PASS"
+
+def test_q_validation_lock_byte_binding(q_validation):
+    raw,rows=q_validation
+    blobs={k:d.canonical_bytes({"constructedFixture":k}) for k in ("trainingConfig","trainingLog","regressionArtifact","protocol","environment","candidateSource")}
+    net,xs,ys,parts=fixture_net();parts["validation"]=d.sha(raw)
+    blobs["parameters"]=tm.parameter_bytes(net,xs,ys,parts,d.sha(blobs["candidateSource"]),d.sha(blobs["trainingConfig"]),d.sha(blobs["environment"]))
+    b={k:d.sha(blobs[v]) for k,v in (("parameterSha256","parameters"),("trainingConfigSha256","trainingConfig"),("candidateSourceDigest","candidateSource"),("protocolSha256","protocol"),("environmentSha256","environment"))}
+    b["candidateIdentity"]=d.sha(d.canonical_bytes({k:b[k] for k in ("parameterSha256","trainingConfigSha256","candidateSourceDigest")}))
+    report=d.canonical_bytes(qm.gain_report("VALIDATION",b,raw,d.sha(raw),rows,rows))
+    manifest=dict.fromkeys(qm.MANIFEST_FIELDS)
+    manifest.update(schemaId="BL.ML.MANIFEST.1",schemaVersion="1.0.0",qualificationStage="VALIDATED_LOCKED",approvalStatus="CANDIDATE",
+        **{k:b[k] for k in ("candidateIdentity","parameterSha256","trainingConfigSha256","candidateSourceDigest")},
+        trainingLogSha256=d.sha(blobs["trainingLog"]),regressionArtifactSha256=d.sha(blobs["regressionArtifact"]),validationReportSha256=d.sha(report))
+    mr=d.canonical_bytes(manifest)
+    assert qm.verify_validation_lock(mr,d.sha(mr),b,blobs,raw,report)==d.sha(mr)
+    for name in blobs:
+        with pytest.raises(ValueError,match="digest mismatch"):qm.verify_validation_lock(mr,d.sha(mr),b,{**blobs,name:b"changed"},raw,report)
+    with pytest.raises(ValueError,match="digest mismatch"):qm.verify_validation_lock(mr,d.sha(mr),b,blobs,raw,report+b" ")
+    bad=d.canonical_bytes(dict(manifest,testReportSha256="a"*64))
+    with pytest.raises(ValueError,match="premature"):qm.verify_validation_lock(bad,d.sha(bad),b,blobs,raw,report)
+    with pytest.raises(PermissionError):qm.require_registered("locked-test")

@@ -7,13 +7,12 @@ from __future__ import annotations
 import argparse
 import json
 import math
-import os
 from pathlib import Path
 from decimal import Decimal
 import platform
 import sys
 import numpy as np
-from dataset import canonical, canonical_bytes, feature_record, coverage_definition, sha, file_sha
+from dataset import canonical_bytes, feature_record, coverage_definition, sha, file_sha
 from reference_control import spectra
 from reference_physics import Plant
 
@@ -124,7 +123,7 @@ def gain_row(row_id,mp,h,target,predicted,period=5000):
     if reason:return reject(reason,"Independent local spectral rejection")
     r["status"]="ADMITTED";return r
 
-def validate_row(r):
+def validate_row(r,regression=False):
     exact(r,ROW_FIELDS);require(nonempty(r["rowId"]),"row ID")
     require(r["status"] in ("ADMITTED","REJECTED","UNAVAILABLE"),"row status")
     for k in ("rawFeatures","canonicalFeatures"):
@@ -151,7 +150,7 @@ def validate_row(r):
     if r["status"]=="ADMITTED":
         require(c is not None and t is not None and bounds(p) and expected_error is not None and r["stability"] is not None and disposition(r["stability"]) is None and r["mlReason"] is None and r["diagnostic"] is None,"invalid admission")
     else:
-        require(r["mlReason"] in REASONS and nonempty(r["diagnostic"]),"missing rejection reason")
+        require((r["mlReason"] in REASONS or (regression and r["mlReason"] is None)) and nonempty(r["diagnostic"]),"missing rejection reason")
         if r["mlReason"] in ("FEATURE_INVALID","UNSUPPORTED_PERIOD","ARTIFACT_INVALID","ARTIFACT_INCOMPATIBLE","ARTIFACT_NOT_APPROVED","INFERENCE_NONFINITE"):
             require(p is None and r["stability"] is None,"premature prediction")
         if r["mlReason"]=="GAIN_OUT_OF_BOUNDS":require(p is not None and not bounds(p) and r["stability"] is None,"bounds rejection mismatch")
@@ -195,7 +194,7 @@ def gain_report(kind,binding,partition_bytes,partition_sha,rows,regression):
     ids=expected_ids(kind);require(type(partition) is list and len(partition)==len(ids),"partition count")
     seen=set()
     for row,rid in zip(partition,ids):
-        require(type(row) is dict and row.get("rowId")==rid and row.get("status")=="PASS" and triple(row.get("target"),True),"partition identity/target")
+        require(type(row) is dict and row.get("rowId")==rid and row.get("status")=="PASS" and triple(row.get("target"),True) and bounds(row["target"]),"partition identity/target")
         raw=row["rawFeatures"];exact(raw,("mpKg","hM"));f=feature_record(raw["mpKg"],raw["hM"])
         require(all(row.get(k)==v for k,v in f.items()),"partition feature mismatch")
         if kind!="COVERAGE":require(f["featureKey"] not in seen,"partition collision")
@@ -207,7 +206,7 @@ def gain_report(kind,binding,partition_bytes,partition_sha,rows,regression):
         require(type(items) is list,"row list")
         present=set();last=-1;index={rid:i for i,rid in enumerate(ids)}
         for r in items:
-            validate_row(r);rid=r["rowId"]
+            validate_row(r,regression=source=="REGRESSION");rid=r["rowId"]
             require(rid in index and rid not in present and index[rid]>last,"unexpected/duplicate/reordered row")
             last=index[rid];present.add(rid);p=partition[last]
             require(all(r[k]==p[k] for k in ("rawFeatures","canonicalFeatures","featureKey","target")),"row/partition binding mismatch")
@@ -238,6 +237,9 @@ def boundary_cases():
     for t in (10000,25000,50000):add("PERIOD-"+str(t),.4,.45,t,"REJECTED","UNSUPPORTED_PERIOD")
     return cases
 
+def boundary_description(m,h,period):
+    return f"mpKg={type(m).__name__}:{m!r}; hM={type(h).__name__}:{h!r}; tsUs={period}"
+
 def boundary_report(binding,rows):
     cases=boundary_cases();lookup={c[0]:c for c in cases};seen={};issues=[];last=-1
     exact_fields=ROW_FIELDS+("caseId","caseDescription","expectedAdmission","actualAdmission","checkStatus","oneSidedDifference")
@@ -247,7 +249,7 @@ def boundary_report(binding,rows):
         _,m,h,period,expected,reason,base=lookup[cid]
         q={k:r[k] for k in ROW_FIELDS};validate_row(q)
         raw=dict(mpKg=m,hM=h) if finite(m) and finite(h) else None
-        require(q["rowId"]==cid and q["rawFeatures"]==raw and nonempty(r["caseDescription"]),"boundary identity")
+        require(q["rowId"]==cid and q["rawFeatures"]==raw and r["caseDescription"]==boundary_description(m,h,period),"boundary identity")
         require(r["expectedAdmission"]==expected and r["actualAdmission"]==q["status"],"boundary disposition binding")
         passed=q["status"]==expected and q["mlReason"]==reason
         if expected=="ADMITTED":passed=passed and q["featureKey"]==feature_record(m,h)["featureKey"]
@@ -258,7 +260,7 @@ def boundary_report(binding,rows):
                 diff=[a-b for a,b in zip(q["predicted"],z["predicted"])]
                 require(triple(diff),"nonfinite one-sided difference")
             else:passed=False
-        require(r["oneSidedDifference"]==diff and r["checkStatus"]==("PASS" if passed else "FAIL"),"boundary check mismatch")
+        require((r["oneSidedDifference"] is None or triple(r["oneSidedDifference"])) and r["oneSidedDifference"]==diff and r["checkStatus"]==("PASS" if passed else "FAIL"),"boundary check mismatch")
         if not passed:issues.append("Boundary failed "+cid)
         seen[cid]=r
     for cid in lookup:
@@ -277,6 +279,55 @@ def verify_report(raw,expected_sha,binding,partition_bytes=None,partition_sha=No
         expected=gain_report(r["kind"],binding,partition_bytes,partition_sha,r["rows"],r["summary"]["regression"]["rows"])
     require(canonical_bytes(expected)==raw,"report semantics/summary mismatch")
     return sha(raw)
+
+
+REPORT_HASH_FIELDS=("validationReportSha256","testReportSha256","coverageReportSha256",
+                    "closedLoopReportSha256","browserParityReportSha256","regressionArtifactSha256",
+                    "boundaryReportSha256","performanceReportSha256")
+MANIFEST_FIELDS=("schemaId","schemaVersion","parameterSha256","trainingConfigSha256","trainingLogSha256",
+                 *REPORT_HASH_FIELDS,"approvalStatus","approvalDecisionId","qualificationStage",
+                 "candidateIdentity","candidateSourceDigest","approval","failure")
+
+def verify_validation_lock(manifest_bytes,manifest_sha,binding,blobs,partition_bytes,report_bytes):
+    """Verify a detached VALIDATED_LOCKED evidence snapshot without granting access.
+
+    This checks exact immutable bytes and validation semantics, not authenticity
+    of the owner decision, full training log semantics, or the F090 wire format.
+    The registered adapter must independently establish those prerequisites.
+    No file reads, fitting, manifest creation, or test generation occurs here.
+    """
+    b=identity(binding);m=strict_bytes(manifest_bytes,manifest_sha);exact(m,MANIFEST_FIELDS)
+    require(m["schemaId"]=="BL.ML.MANIFEST.1" and m["schemaVersion"]=="1.0.0"
+            and m["qualificationStage"]=="VALIDATED_LOCKED" and m["approvalStatus"]=="CANDIDATE"
+            and m["approvalDecisionId"] is None and m["approval"] is None and m["failure"] is None,
+            "not a locked validation manifest")
+    for k in ("candidateIdentity","parameterSha256","trainingConfigSha256","candidateSourceDigest"):
+        require(m[k]==b[k],"manifest identity mismatch")
+    for k in REPORT_HASH_FIELDS:
+        if k in ("validationReportSha256","regressionArtifactSha256"):require(digest(m[k]),"missing required report digest")
+        else:require(m[k] is None,"premature report digest")
+    expected={"parameters":b["parameterSha256"],"trainingConfig":b["trainingConfigSha256"],
+              "trainingLog":m["trainingLogSha256"],"regressionArtifact":m["regressionArtifactSha256"],
+              "protocol":b["protocolSha256"],"environment":b["environmentSha256"],"candidateSource":b["candidateSourceDigest"]}
+    exact(blobs,expected)
+    for k,h in expected.items():
+        require(type(blobs[k]) is bytes and len(blobs[k])<=REPORT_LIMIT and digest(h) and sha(blobs[k])==h,
+                "bound evidence digest mismatch "+k)
+    params=strict_bytes(blobs["parameters"],b["parameterSha256"])
+    require(len(blobs["parameters"])<=131072 and type(params) is dict and params.get("schemaId")=="BL.ML.PARAMS.1"
+            and params.get("sourceId")=="BL.GAIN.ML.1","incompatible parameter evidence")
+    training=params.get("training");require(type(training) is dict,"missing training provenance")
+    require(training.get("configSha256")==b["trainingConfigSha256"] and training.get("environmentSha256")==b["environmentSha256"],
+            "parameter training identity mismatch")
+    partition=training.get("partitionSha256");require(type(partition) is dict and digest(partition.get("validation")),"missing validation partition identity")
+    optimizer=training.get("optimizer")
+    require(type(optimizer) is dict and optimizer.get("converged") is True and optimizer.get("warnings")==[],
+            "unresolved optimizer")
+    verify_report(report_bytes,m["validationReportSha256"],b,partition_bytes,partition["validation"])
+    report=strict_bytes(report_bytes,m["validationReportSha256"])
+    require(report["kind"]=="VALIDATION" and report["outcome"]=="PASS","validation did not pass")
+    # Return a digest, never an executable authorization handle.
+    return manifest_sha
 
 def verified_transition(stage,kind,outcome):
     """Pure lifecycle predicate; not an authorization or manifest writer."""
@@ -302,7 +353,7 @@ def development_check():
         r=gain_row(cid,m,h,[12.,6.,2.],[12.,6.,2.],t)
         diff=[a-b for a,b in zip(r["predicted"],seen[base]["predicted"])] if base and r["predicted"] is not None and seen[base]["predicted"] is not None else None
         passed=r["status"]==expected and r["mlReason"]==reason
-        r.update(caseId=cid,caseDescription=cid+" constructed fixture",expectedAdmission=expected,actualAdmission=r["status"],checkStatus="PASS" if passed else "FAIL",oneSidedDifference=diff)
+        r.update(caseId=cid,caseDescription=boundary_description(m,h,t),expectedAdmission=expected,actualAdmission=r["status"],checkStatus="PASS" if passed else "FAIL",oneSidedDifference=diff)
         seen[cid]=r;rows.append(r)
     report=boundary_report(binding,rows);raw=canonical_bytes(report)
     verify_report(raw,sha(raw),binding)
