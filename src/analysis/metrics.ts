@@ -140,6 +140,24 @@ function rows(d:WindowDecision,values:ReadonlyMap<MetricId,Value>|null,diagnosti
   return Object.freeze({id,unit,windowId:d.windowId,window:d.window,value:v.value,status:v.status,diagnostic:v.diagnostic??d.diagnostic});
  });
 }
+/** Admission belongs to traceStore; comparison consumes the same admitted owner. */
+export function isAdmittedTrace(trace:TraceStore):boolean{return sampleAt(trace,0).ok;}
+/** Recalculate only C, never replace original O/F/C/POST or timing records. */
+export async function analyzeCommonMetrics(trace:TraceStore,window:Window<'C'>,h:AnalysisHooks={}):Promise<Result<readonly MetricValue[]>>{
+ try{
+  cancellation(h);get(sampleAt(trace,0));
+  if(window.id!=='C'||window.startS!==0||window.durationS<=0||window.endS>trace.terminal.tS)return fail('Invalid common window for admitted trace');
+  const commands:CommandInterval[]=[];
+  for(let j=0;j<trace.counts.commandCount;j+=100)commands.push(...get(pageCommands(trace,j,100)).records);
+  const segments={*[Symbol.iterator](){for(let j=0;j<trace.counts.segmentCount;j++)yield get(readSegment(trace,j));}};
+  const input:MetricInput={plant:trace.header.resolvedExperiment.plantDefinition,segments,commands,stateAt:t=>get(sampleAt(trace,t)).state};
+  const r=await computeWindowInternal(input,window,h);
+  cancellation(h);
+  if(!r.ok&&r.code==='CANCELLED')return r;
+  const d:WindowDecision={windowId:'C',window,status:'VALID',diagnostic:null};
+  return {ok:true,value:Object.freeze(rows(d,r.ok?r.value.values:null,r.ok?undefined:r.detail))};
+ }catch(e){return e instanceof Interrupted?{ok:false,code:'CANCELLED',detail:e.message,field:null}:fail(msg(e));}
+}
 export async function analyzeTrace(trace:TraceStore|null,selected:readonly (TraceStore|null)[],h:AnalysisHooks={}):Promise<LaneAnalysis>{
  const incomplete=(detail:string):LaneAnalysis=>Object.freeze({metrics:Object.freeze([]),initialSettling:null,recovery:null,analysisStatus:'INCOMPLETE',analysisDiagnostic:detail});
  if(!trace)return Object.freeze({metrics:Object.freeze([]),initialSettling:null,recovery:null,analysisStatus:'NOT_APPLICABLE',analysisDiagnostic:null});
