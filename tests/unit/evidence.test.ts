@@ -145,9 +145,9 @@ describe('Full evidence transaction and semantic attacks',()=>{
  it('summary cannot diverge from original numerical evidence',async()=>{
   const b=await altered('summary.csv',raw=>enc.encode(dec.decode(raw).replace(CSV_HEADERS.summary.join(','),'bad_header')));expect((await importEvidence(b,f.ctx,h)).ok).toBe(false);
  },60000);
- it('rejects false completion or null subset shape even with canonical manifest',async()=>{
+ it('rejects false physical completion, false not-run analysis or invalid subset shape',async()=>{
   const files=await unpackZip(bytes,h),m=decodeJson(files.get('manifest.json')!) as Manifest;
-  for(const changed of [{...m,analysisStatus:'COMPLETE',analysisDiagnostic:null},{...m,view:0}]){
+  for(const changed of [{...m,comparisonStatus:'COMPLETE'},{...m,analysisStatus:'NOT_RUN',analysisDiagnostic:null},{...m,view:0}]){
    files.set('manifest.json',json(changed));const b=await packZip(files,h);expect((await importEvidence(b,f.ctx,h)).ok).toBe(false);
   }
  });
