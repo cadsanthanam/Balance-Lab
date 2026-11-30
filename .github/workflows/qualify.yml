@@ -10,6 +10,7 @@ on:
           - development-check
           - train-validation
           - locked-test
+          - closed-loop
 permissions:
   contents: read
 jobs:
@@ -64,7 +65,7 @@ jobs:
           set -euo pipefail
           PYTHONPATH=research .venv/bin/python -m pytest -q research/tests | tee evidence/qualification-development/pytest.txt
           PYTHONPATH=research .venv/bin/python research/qualify_model.py --stage development-check --output evidence/qualification-development/qualification-development.json
-          for stage in train-validation locked-test; do
+          for stage in train-validation locked-test closed-loop; do
             if PYTHONPATH=research .venv/bin/python research/qualify_model.py --stage "$stage" --output evidence/qualification-development/forbidden.json > "evidence/qualification-development/$stage-denied.txt" 2>&1; then exit 1; fi
             grep -q 'trusted registration and stage authorization absent' "evidence/qualification-development/$stage-denied.txt"
             test ! -e evidence/qualification-development/forbidden.json

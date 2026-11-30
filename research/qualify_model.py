@@ -1,6 +1,7 @@
 """BL05 R013/R016 and BL07 §19.2: independent qualification evidence.
 No registered model fit, locked RNG, approval or production artifact writer.
-Gain and boundary reports are implemented; later kinds require their owners.
+Gain, boundary and staged closed-loop/browser/performance report validators.
+Actual devices, trace semantic replay and stage authorization remain separate.
 Constructed fixture reports cannot grant a lifecycle capability.
 """
 from __future__ import annotations
@@ -270,10 +271,169 @@ def boundary_report(binding,rows):
     if not invariant:issues.append("Zero-mass prediction invariance failed")
     return envelope("BOUNDARY",binding,rows,dict(expectedCases=len(cases),checkedCases=len(rows),failedCases=sum(r["checkStatus"]=="FAIL" for r in rows)+len(cases)-len(rows),zeroMassInvariant=invariant,oneSidedCount=sum(r["oneSidedDifference"] is not None for r in rows)),issues,len(cases))
 
-def verify_report(raw,expected_sha,binding,partition_bytes=None,partition_sha=None):
+
+# BL07 §19.2: these validators consume PREDECLARED expected identities only.
+# They are report arithmetic, not authorization or independent device execution.
+AI_SOURCES=("BL.GAIN.ML.1","BL.GAIN.SCHEDULED.1","BL.GAIN.NOMINAL.1","BL.GAIN.FIXED_MINIMAX.1","BL.GAIN.SIMPLE_REGRESSION.1")
+CHECK_IDS=("FULL_COMPLETION","SETTLING_STATUS","RECOVERY_STATUS","RMS_FIDELITY","SETTLING_TIME","RECOVERY_TIME","ADMISSION_AND_VALIDITY")
+STAGES.update(CLOSED_LOOP="GAIN_EVALUATED",BROWSER_PARITY="CLOSED_LOOP_EVALUATED",PERFORMANCE="CLOSED_LOOP_EVALUATED")
+
+def ordered_subset(rows,expected,key):
+    require(type(rows) is list and len(set(expected))==len(expected),"invalid expected identity list")
+    indexes={k:i for i,k in enumerate(expected)};last=-1;seen=set()
+    for row in rows:
+        k=key(row);require(k in indexes and indexes[k]>last,"substituted/duplicate/reordered row")
+        last=indexes[k];seen.add(k)
+    return ["Missing "+str(k) for k in expected if k not in seen]
+
+def browser_report(binding,rows,expected_bytes,expected_sha):
+    plan=strict_bytes(expected_bytes,expected_sha)
+    require(type(plan) is list and len(plan)>0,"browser protocol not registered")
+    keys=[];expected={}
+    for e in plan:
+        exact(e,("fixtureId","environmentId","buildDigest","expected"))
+        require(nonempty(e["fixtureId"]) and nonempty(e["environmentId"]) and digest(e["buildDigest"]) and triple(e["expected"]),"invalid browser protocol")
+        k=e["fixtureId"],e["environmentId"];keys.append(k);expected[k]=e
+    def key(r):return r["fixtureId"],r["environmentId"]
+    issues=ordered_subset(rows,keys,key);errors=[];failed=0
+    for r in rows:
+        exact(r,("fixtureId","environmentId","buildDigest","expected","actual","maxAbsError","checkStatus","diagnostic"))
+        e=expected[key(r)]
+        require(canonical_bytes({k:r[k] for k in e})==canonical_bytes(e),"browser build/oracle mismatch")
+        a=r["actual"];require(a is None or triple(a),"actual gain triple")
+        error=None if a is None else max(abs(x-y) for x,y in zip(a,e["expected"]))
+        require(error is None or finite(error),"browser error overflow")
+        passed=a is not None and all(abs(x-y)<=max(1e-9,1e-10*abs(y)) for x,y in zip(a,e["expected"]))
+        require(r["maxAbsError"]==error and (error is None or finite(r["maxAbsError"])) and r["checkStatus"]==("PASS" if passed else "FAIL"),"browser check mismatch")
+        require(r["diagnostic"] is None if passed else nonempty(r["diagnostic"]),"browser diagnostic mismatch")
+        if error is not None:errors.append(error)
+        if not passed:failed+=1;issues.append("Browser parity failed "+str(key(r)))
+    return envelope("BROWSER_PARITY",binding,rows,dict(fixtureCount=len({r["fixtureId"] for r in rows}),environmentIds=list(dict.fromkeys(r["environmentId"] for r in rows)),maxAbsError=max(errors,default=None),failedCount=failed),issues,len(keys))
+
+def performance_report(binding,rows,expected_bytes,expected_sha):
+    plan=strict_bytes(expected_bytes,expected_sha)
+    require(type(plan) is list and len(plan)>0,"performance protocol not registered")
+    keys=[];expected={};groups={}
+    def key(r):return r["sourceId"],r["environmentId"],r["measurement"],r["repetition"]
+    for e in plan:
+        exact(e,("sourceId","environmentId","measurement","repetition","calls","artifactBytes"))
+        measure=e["measurement"];require(e["sourceId"] in AI_SOURCES and nonempty(e["environmentId"]) and measure in ("GAIN_ONLY","RESOLVER","COLD_LOAD"),"performance protocol")
+        n,calls=(20,1) if measure=="COLD_LOAD" else (100,100)
+        require(type(e["repetition"]) is int and 1<=e["repetition"]<=n and type(e["calls"]) is int and e["calls"]==calls and type(e["artifactBytes"]) is int and 0<=e["artifactBytes"]<=131072,"performance counts")
+        k=key(e);keys.append(k);expected[k]=e;groups.setdefault(k[:3],[]).append(k[3])
+    for k,v in groups.items():require(v==list(range(1,21 if k[2]=="COLD_LOAD" else 101)),"incomplete registered measurement group")
+    issues=ordered_subset(rows,keys,key);values={k:[] for k in groups}
+    for r in rows:
+        exact(r,("sourceId","environmentId","measurement","repetition","elapsedMs","calls","artifactBytes"))
+        e=expected[key(r)];require(canonical_bytes({k:r[k] for k in e})==canonical_bytes(e),"performance protocol mismatch")
+        require(finite(r["elapsedMs"]) and r["elapsedMs"]>=0,"invalid elapsed measurement")
+        values[key(r)[:3]].append(r["elapsedMs"]/r["calls"])
+    summary=[]
+    for (source,env,measure),v in values.items():
+        v.sort();summary.append(dict(sourceId=source,environmentId=env,measurement=measure,count=len(v),medianMs=quantile(v,.5) if v else None,p95Ms=quantile(v,.95) if v else None))
+    # PASS here means complete registered measurement evidence, not R013 device
+    # budgets or model speed superiority. Full performance gate is separate.
+    return envelope("PERFORMANCE",binding,rows,dict(groups=summary),issues,len(keys))
+
+def closed_loop_report(binding,rows,expected_bytes,expected_sha,evidence):
+    """Validate report projection against independently registered case identities
+    and complete attempt records. Trace hashes are checked against supplied bytes.
+    Full trace physics/metric replay belongs to F074/03 and is not replaced here.
+    No actual locked data generation or inference.
+    """
+    plan=strict_bytes(expected_bytes,expected_sha)
+    require(type(plan) is list and len(plan)==751,"expected 751 registered cases")
+    expected={}
+    for e in plan:
+        exact(e,("caseId","commonConfigHash","artifacts"))
+        require(nonempty(e["caseId"]) and digest(e["commonConfigHash"]) and type(e["artifacts"]) is list and len(e["artifacts"])==5 and all(x is None or digest(x) for x in e["artifacts"]),"closed-loop protocol")
+        require(e["artifacts"][0]==binding["parameterSha256"] and e["artifacts"][1:3]==[None,None] and all(digest(x) for x in e["artifacts"][3:]),"artifact protocol")
+        require(e["caseId"] not in expected,"duplicate case protocol");expected[e["caseId"]]=e
+    require(list(expected)==[f"PRIMARY-T05000-{i:04d}" for i in range(1,361)]+[f"COVERAGE-T05000-{i:04d}" for i in range(1,136)]+[f"AI-RANDOM-T05000-{i:04d}-{j}" for i in range(1,65) for j in range(1,5)],"closed-loop case order")
+    issues=ordered_subset(rows,list(expected),lambda r:r["caseId"])
+    counts=[dict(id=k,**{"pass":0,"fail":0,"notApplicable":0}) for k in CHECK_IDS]
+    per=[dict(sourceId=s,full=0,tilt=0,rejected=0,incomplete=0,settled=0,notSettled=0,recovered=0,notRecovered=0,censored=0,notApplicable=0) for s in AI_SOURCES]
+    improved=[0,0,0];used=set()
+    def full(l):return l["executionStatus"]=="TERMINATED" and l["terminalReason"]=="HORIZON_REACHED"
+    def positive(t,status):return t is not None and t["status"]==status and finite(t["valueS"]) and t["valueS"]>=0
+    def timing(t,which):
+        if t is None:return
+        exact(t,("status","valueS","windowId","window","diagnostic"))
+        yes,no=("SETTLED","NOT_SETTLED") if which=="INITIAL" else ("RECOVERED","NOT_RECOVERED")
+        require(t["windowId"]==which and t["status"] in (yes,no,"CENSORED","NOT_APPLICABLE","UNAVAILABLE","ANALYSIS_UNAVAILABLE"),"timing schema")
+        if t["window"] is not None:
+            w=t["window"];exact(w,("id","startS","endS","durationS"))
+            require(w["id"]==which and all(finite(w[k]) for k in ("startS","endS","durationS")) and 0<=w["startS"]<=w["endS"]<=8 and w["durationS"]==w["endS"]-w["startS"],"timing window")
+        require(positive(t,yes) and t["window"] is not None and t["valueS"]<=t["window"]["durationS"]-.5 if t["status"]==yes else t["valueS"] is None,"timing value")
+        require(t["diagnostic"] is None or nonempty(t["diagnostic"]),"timing diagnostic")
+    for r in rows:
+        exact(r,("caseId","commonConfigHash","lanes","checks","diagnostic"))
+        e=expected[r["caseId"]];require(r["commonConfigHash"]==e["commonConfigHash"] and type(r["lanes"]) is list and len(r["lanes"])==5,"case common identity")
+        valid=True
+        for i,l in enumerate(r["lanes"]):
+            exact(l,("sourceId","runId","reproductionHash","artifactSha256","executionStatus","terminalReason","analysisStatus","initialSettling","recovery","rmsAngleF","traceEvidenceSha256"))
+            require(l["sourceId"]==AI_SOURCES[i] and l["artifactSha256"]==e["artifacts"][i],"lane source/artifact mismatch")
+            timing(l["initialSettling"],"INITIAL");timing(l["recovery"],"POST")
+            k=(r["caseId"],l["sourceId"]);require(k in evidence,"missing attempt evidence");used.add(k)
+            # Expected evidence is provided independently as immutable bytes and
+            # their predeclared digests, not inferred from the report.
+            record_raw,record_sha,trace_raw,trace_sha=evidence[k]
+            a=strict_bytes(record_raw,record_sha)
+            require(a.get("caseId")==r["caseId"] and a.get("sourceId")==l["sourceId"] and a.get("attempt")==1 and a.get("commonConfigHash")==r["commonConfigHash"] and a.get("binding",{}).get("identity")==binding,"attempt identity mismatch")
+            for field in ("runId","reproductionHash","executionStatus","terminalReason","analysisStatus","initialSettling","recovery","traceEvidenceSha256"):
+                require(canonical_bytes(a.get(field))==canonical_bytes(l[field]),"attempt projection mismatch "+field)
+            metrics=a.get("metrics");require(type(metrics) is list,"missing full metric evidence")
+            rms=[m for m in metrics if m.get("id")=="rms_angle" and m.get("windowId")=="F"]
+            require(len(rms)<=1 and l["rmsAngleF"]==(rms[0] if rms else None),"RMS projection mismatch")
+            if l["traceEvidenceSha256"] is not None:
+                require(digest(trace_sha) and trace_sha==l["traceEvidenceSha256"],"trace identity mismatch")
+                trace=strict_bytes(trace_raw,trace_sha);require(trace.get("header",{}).get("runId")==l["runId"] and trace["header"].get("reproductionHash")==l["reproductionHash"] and trace.get("terminal",{}).get("reason")==l["terminalReason"],"trace projection mismatch")
+            else:require(trace_raw is None and trace_sha is None,"unexpected trace")
+            rejected=a.get("preflight")=="REJECTED" and l["executionStatus"]=="NOT_EXECUTED" and l["traceEvidenceSha256"] is None and not metrics and l["initialSettling"] is None and l["recovery"] is None and nonempty(a.get("diagnostic"))
+            physical=l["executionStatus"]=="TERMINATED" and l["terminalReason"] in ("HORIZON_REACHED","TILT_LIMIT")
+            valid=valid and ((i==4 and rejected) or (a.get("preflight")=="ACCEPTED" and physical and l["analysisStatus"]=="COMPLETE" and l["traceEvidenceSha256"] is not None and bool(metrics) and all(m.get("status") not in ("ANALYSIS_UNAVAILABLE","UNAVAILABLE") for m in metrics) and all(t is not None and t["status"] not in ("UNAVAILABLE","ANALYSIS_UNAVAILABLE") for t in (l["initialSettling"],l["recovery"]))))
+            s=per[i]
+            if full(l):s["full"]+=1
+            elif physical:s["tilt"]+=1
+            elif l["executionStatus"]=="NOT_EXECUTED":s["rejected"]+=1
+            else:s["incomplete"]+=1
+            for t in (l["initialSettling"],l["recovery"]):
+                if t is not None:
+                    field={"SETTLED":"settled","NOT_SETTLED":"notSettled","RECOVERED":"recovered","NOT_RECOVERED":"notRecovered","CENSORED":"censored","NOT_APPLICABLE":"notApplicable"}.get(t["status"])
+                    if field:s[field]+=1
+        m,s=r["lanes"][:2];checks=[]
+        def add(k,passed,difference=None,tolerance=None):checks.append(dict(id=k,status="NOT_APPLICABLE" if passed is None else "PASS" if passed else "FAIL",actualDifference=difference,tolerance=tolerance))
+        add("FULL_COMPLETION",full(m) if full(s) else None)
+        for k,field,yes in (("SETTLING_STATUS","initialSettling","SETTLED"),("RECOVERY_STATUS","recovery","RECOVERED")):
+            add(k,positive(m[field],yes) if s[field] is not None and s[field]["status"]==yes else None)
+        if full(m) and full(s):
+            x,y=m["rmsAngleF"],s["rmsAngleF"]
+            if all(v is not None and v["status"]=="VALID" and finite(v["value"]) and v["value"]>=0 for v in (x,y)):
+                delta=abs(x["value"]-y["value"]);tol=max(.002,.05*y["value"]);add("RMS_FIDELITY",delta<=tol,delta,tol)
+            else:add("RMS_FIDELITY",False)
+        else:add("RMS_FIDELITY",None)
+        for k,field,yes in (("SETTLING_TIME","initialSettling","SETTLED"),("RECOVERY_TIME","recovery","RECOVERED")):
+            if positive(m[field],yes) and positive(s[field],yes):
+                delta=abs(m[field]["valueS"]-s[field]["valueS"]);add(k,delta<=.1,delta,.1)
+            else:add(k,None)
+        add("ADMISSION_AND_VALIDITY",valid)
+        require(canonical_bytes(checks)==canonical_bytes(r["checks"]),"closed-loop predicate mismatch")
+        fail=any(c["status"]=="FAIL" for c in checks);require(r["diagnostic"]==("Required case predicate failed" if fail else None),"closed-loop diagnostic")
+        if fail:issues.append("Case failed "+r["caseId"])
+        for c,n in zip(checks,counts):n[{"PASS":"pass","FAIL":"fail","NOT_APPLICABLE":"notApplicable"}[c["status"]]]+=1
+        improved[0]+=full(m) and not full(s)
+        for j,field,yes in ((1,"initialSettling","SETTLED"),(2,"recovery","RECOVERED")):
+            improved[j]+=positive(m[field],yes) and not positive(s[field],yes)
+    require(set(evidence)==used,"unaccounted attempt evidence")
+    return envelope("CLOSED_LOOP",binding,rows,dict(caseCount=len(rows),checkCounts=counts,perSource=per,improvedCompletion=improved[0],improvedSettling=improved[1],improvedRecovery=improved[2]),issues,751)
+
+def verify_report(raw,expected_sha,binding,partition_bytes=None,partition_sha=None,*,expected_bytes=None,expected_digest=None,evidence=None):
     r=strict_bytes(raw,expected_sha);exact(r,("schemaId","schemaVersion","kind",*IDENTITY,"stage","plannedCount","actualCount","outcome","rows","summary","diagnostics"))
     identity(binding);require(all(r[k]==binding[k] for k in IDENTITY),"report identity mismatch")
     if r["kind"]=="BOUNDARY":expected=boundary_report(binding,r["rows"])
+    elif r["kind"]=="BROWSER_PARITY":expected=browser_report(binding,r["rows"],expected_bytes,expected_digest)
+    elif r["kind"]=="PERFORMANCE":expected=performance_report(binding,r["rows"],expected_bytes,expected_digest)
+    elif r["kind"]=="CLOSED_LOOP":expected=closed_loop_report(binding,r["rows"],expected_bytes,expected_digest,evidence)
     else:
         require(r["kind"] in COUNTS and type(r["summary"]) is dict and type(r["summary"].get("regression")) is dict,"unsupported report kind")
         expected=gain_report(r["kind"],binding,partition_bytes,partition_sha,r["rows"],r["summary"]["regression"]["rows"])
@@ -363,7 +523,7 @@ def development_check():
                 status=report["outcome"])
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument("--stage",required=True,choices=["development-check","train-validation","locked-test"])
+    p=argparse.ArgumentParser();p.add_argument("--stage",required=True,choices=["development-check","train-validation","locked-test","closed-loop"])
     p.add_argument("--candidate");p.add_argument("--output",type=Path,required=True);a=p.parse_args()
     if a.stage!="development-check":require_registered(a.stage)
     require(a.candidate is None and a.output.name=="qualification-development.json","fixture output only")

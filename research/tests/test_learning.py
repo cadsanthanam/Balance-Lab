@@ -397,3 +397,46 @@ def test_q_validation_lock_byte_binding(q_validation):
     bad=d.canonical_bytes(dict(manifest,testReportSha256="a"*64))
     with pytest.raises(ValueError,match="premature"):qm.verify_validation_lock(bad,d.sha(bad),b,blobs,raw,report)
     with pytest.raises(PermissionError):qm.require_registered("locked-test")
+
+
+# Wave 6E: constructed report protocols, no locked inputs or device claims.
+def test_q_browser_parity_exact_order_and_recomputed_summary():
+    b=q_binding();plan=[dict(fixtureId="F1",environmentId="E1",buildDigest="a"*64,expected=[1.,2.,3.])]
+    raw=d.canonical_bytes(plan);h=d.sha(raw)
+    row={**plan[0],"actual":[1.,2.,3.],"maxAbsError":0.,"checkStatus":"PASS","diagnostic":None}
+    report=qm.browser_report(b,[row],raw,h);encoded=d.canonical_bytes(report)
+    assert report["outcome"]=="PASS"
+    assert qm.verify_report(encoded,d.sha(encoded),b,expected_bytes=raw,expected_digest=h)==d.sha(encoded)
+    assert qm.browser_report(b,[],raw,h)["outcome"]=="FAIL"
+    with pytest.raises(ValueError):qm.browser_report(b,[row,row],raw,h)
+    with pytest.raises(ValueError):qm.browser_report(b,[dict(row,fixtureId="F2")],raw,h)
+    with pytest.raises(ValueError):qm.browser_report(b,[dict(row,buildDigest="b"*64)],raw,h)
+    with pytest.raises(ValueError):qm.browser_report(b,[dict(row,maxAbsError=1)],raw,h)
+    missing=dict(row,actual=None,maxAbsError=None,checkStatus="FAIL",diagnostic="No output")
+    assert qm.browser_report(b,[missing],raw,h)["outcome"]=="FAIL"
+
+def test_q_performance_registered_measurement_counts_and_missing_rows():
+    b=q_binding();plan=[dict(sourceId=qm.AI_SOURCES[0],environmentId="FIXTURE",measurement="GAIN_ONLY",repetition=i,calls=100,artifactBytes=1000) for i in range(1,101)]
+    raw=d.canonical_bytes(plan);h=d.sha(raw);rows=[dict(e,elapsedMs=float(e["repetition"])) for e in plan]
+    report=qm.performance_report(b,rows,raw,h)
+    assert report["outcome"]=="PASS"
+    g=report["summary"]["groups"][0]
+    assert g["count"]==100 and g["medianMs"]==pytest.approx(.505) and g["p95Ms"]==pytest.approx(.9505)
+    out=d.canonical_bytes(report);assert qm.verify_report(out,d.sha(out),b,expected_bytes=raw,expected_digest=h)==d.sha(out)
+    assert qm.performance_report(b,rows[:-1],raw,h)["outcome"]=="FAIL"
+    with pytest.raises(ValueError):qm.performance_report(b,[dict(rows[0],calls=99),*rows[1:]],raw,h)
+    with pytest.raises(ValueError):qm.performance_report(b,rows,d.canonical_bytes(plan[:-1]),d.sha(d.canonical_bytes(plan[:-1])))
+
+def test_q_closed_loop_missing_population_and_protocol_binding():
+    b=q_binding();ids=[f"PRIMARY-T05000-{i:04d}" for i in range(1,361)]+[f"COVERAGE-T05000-{i:04d}" for i in range(1,136)]+[f"AI-RANDOM-T05000-{i:04d}-{j}" for i in range(1,65) for j in range(1,5)]
+    plan=[dict(caseId=i,commonConfigHash="a"*64,artifacts=[b["parameterSha256"],None,None,"b"*64,"c"*64]) for i in ids]
+    raw=d.canonical_bytes(plan);h=d.sha(raw);r=qm.closed_loop_report(b,[],raw,h,{})
+    assert r["plannedCount"]==751 and r["actualCount"]==0 and r["outcome"]=="FAIL" and len(r["diagnostics"])==751
+    data=d.canonical_bytes(r);assert qm.verify_report(data,d.sha(data),b,expected_bytes=raw,expected_digest=h,evidence={})==d.sha(data)
+    plan[0]["caseId"]="WRONG";raw=d.canonical_bytes(plan)
+    with pytest.raises(ValueError,match="case order"):qm.closed_loop_report(b,[],raw,d.sha(raw),{})
+
+def test_q_closed_loop_stage_denied_and_no_promotion():
+    with pytest.raises(PermissionError):qm.require_registered("closed-loop")
+    assert qm.verified_transition("GAIN_EVALUATED","CLOSED_LOOP","PASS")=="GAIN_EVALUATED"
+    assert qm.verified_transition("GAIN_EVALUATED","CLOSED_LOOP","FAIL")=="FAILED"
