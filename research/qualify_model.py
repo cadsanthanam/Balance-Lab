@@ -144,10 +144,10 @@ def validate_row(r):
         e=[x-y for x,y in zip(p,t)];z=[abs(x)/max(abs(y),1e-12) for x,y in zip(e,t)]
         if triple(e) and triple(z):expected_error,expected_rel=e,z
         else:require(r["status"]=="UNAVAILABLE","nonfinite reduction not accounted")
-    require(r["error"]==expected_error and r["relativeAbsError"]==expected_rel,"error fields mismatch")
+    require((r["error"] is None or triple(r["error"])) and (r["relativeAbsError"] is None or triple(r["relativeAbsError"])) and r["error"]==expected_error and r["relativeAbsError"]==expected_rel,"error fields mismatch")
     if r["stability"] is not None:
         require(raw is not None and c is not None and bounds(p),"invalid spectrum input")
-        require(r["stability"]==independent_stability(raw["mpKg"],raw["hM"],p),"independent spectrum mismatch")
+        require(canonical_bytes(r["stability"])==canonical_bytes(independent_stability(raw["mpKg"],raw["hM"],p)),"independent spectrum mismatch")
     if r["status"]=="ADMITTED":
         require(c is not None and t is not None and bounds(p) and expected_error is not None and r["stability"] is not None and disposition(r["stability"]) is None and r["mlReason"] is None and r["diagnostic"] is None,"invalid admission")
     else:
@@ -168,8 +168,9 @@ def summarize(rows):
         if not numeric:out.append(dict.fromkeys(METRICS));continue
         a=sorted(abs(r["error"][j]) for r in numeric);rel=[r["relativeAbsError"][j] for r in numeric]
         n=len(a)
-        # hypot avoids intermediate overflow in sum of squares.
-        try:v=[math.fsum(x/n for x in a),math.hypot(*(x/math.sqrt(n) for x in a)),a[-1],quantile(a,.5),quantile(a,.95),math.fsum(x/n for x in rel),max(rel)]
+        # hypot avoids intermediate overflow in sum of squares; sum then divide
+        # matches the frozen arithmetic definition for the mean.
+        try:v=[math.fsum(a)/n,math.hypot(*a)/math.sqrt(n),a[-1],quantile(a,.5),quantile(a,.95),math.fsum(rel)/n,max(rel)]
         except OverflowError:raise ValueError("nonfinite metric reduction")
         require(all(finite(x) and x>=0 for x in v),"nonfinite metric reduction")
         out.append(dict(zip(METRICS,v)))
