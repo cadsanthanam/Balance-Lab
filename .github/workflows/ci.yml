@@ -187,6 +187,89 @@ jobs:
           cp evidence/wave4/metric-oracle.json tests/fixtures/reference.json
           npm test -- tests/unit/metrics.test.ts --reporter=verbose 2>&1 | tee evidence/wave4/metric-parity.txt
           test "$(grep -c 'BL_METRIC_ORACLE_CASE {' evidence/wave4/metric-parity.txt)" = 15
+      - name: Execute preregistered four-period classical diagnostic sample
+        if: always() && steps.jsinstall.outcome == 'success'
+        id: classicalsmoke
+        env:
+          BENCHMARK_DIR: evidence/wave5f-smoke
+          BENCHMARK_MODE: smoke
+        run: |
+          set -euo pipefail
+          mkdir -p "$BENCHMARK_DIR"
+          git rev-parse HEAD > "$BENCHMARK_DIR/commit.txt"
+          ./node_modules/.bin/tsc --noEmit false --outDir .qualification-build
+          cat > .qualification-build/run.mjs <<'JS'
+          import fs from 'node:fs';
+          import {gzipSync} from 'node:zlib';
+          import {validateFixedDesign} from './src/control/fixedDesign.js';
+          import {cases,diagnostics} from './src/qualification/scenarios.js';
+          import {makeIdentity,runClassicalCase,runDiagnostic} from './src/qualification/classical.js';
+          import {classicalReport,determinate} from './src/qualification/report.js';
+          import {createHash} from 'node:crypto';
+          const dir=process.env.BENCHMARK_DIR;
+          fs.mkdirSync(dir+'/traces',{recursive:true});
+          const bytes=fs.readFileSync('models/fixed-minimax.json');
+          const admitted=validateFixedDesign(bytes);
+          if(!admitted.ok)throw Error(admitted.detail);
+          const fixed=admitted.value,build=createHash('sha256').update(fs.readFileSync(dir+'/commit.txt')).digest('hex');
+          const artifactManifest=createHash('sha256').update(bytes).digest('hex');
+          const identity=makeIdentity(build,artifactManifest,fixed);
+          const all=cases(),mode=process.env.BENCHMARK_MODE??'smoke';
+          let plan,diag=[];
+          if(mode==='smoke'){
+            // Frozen first primary case at each period; no outcome-based selection.
+            plan=[5000,10000,25000,50000].map(t=>all.find(c=>c.tsUs===t&&c.dataset==='PRIMARY'));
+          }else if(mode==='diagnostics'){
+            plan=[];const d=diagnostics();if(!d.ok)throw Error(d.detail);diag=d.value;
+          }else{
+            const period=Number(process.env.PERIOD_US),shard=Number(process.env.SHARD);
+            if(![5000,10000,25000,50000].includes(period)||!Number.isInteger(shard)||shard<0||shard>=5)throw Error('Invalid registered shard');
+            plan=all.filter(c=>c.tsUs===period).slice(shard*99,(shard+1)*99);
+            if(plan.length!==99)throw Error('Wrong shard cardinality');
+          }
+          fs.writeFileSync(dir+'/plan.json',JSON.stringify({mode,identity,all,selected:plan,diagnostics:diag}));
+          fs.writeFileSync(dir+'/rows.jsonl','');
+          const rows=[];
+          const sink=async(row,trace)=>{
+            if(trace&&row.traceRef){
+              const wire={...trace,states:Array.from(trace.states),segments:Array.from(trace.segments),commandNumbers:Array.from(trace.commandNumbers),commandFlags:Array.from(trace.commandFlags)};
+              fs.writeFileSync(dir+'/'+row.traceRef,gzipSync(JSON.stringify(wire),{level:1}));
+            }
+            fs.appendFileSync(dir+'/rows.jsonl',JSON.stringify(row)+'\n');rows.push(row);
+            console.log(JSON.stringify({caseId:row.caseId,source:row.sourceId,terminal:row.terminalReason,analysis:row.analysisStatus,diagnostic:row.diagnostic}));
+          };
+          let stopped=false;process.on('SIGTERM',()=>{stopped=true;});const hooks={cancelled:()=>stopped};
+          try{
+           for(const c of plan){if(stopped)break;await runClassicalCase(c,identity,fixed,sink,hooks);}
+           for(const d of diag){if(stopped)break;await runDiagnostic(d,identity,fixed,sink,hooks);}
+          }finally{
+           const report=classicalReport(plan,rows.filter(r=>r.dataset==='PRIMARY'||r.dataset==='COVERAGE'),identity);
+           const diagnosticIssues=rows.filter(r=>r.dataset==='REFINEMENT'||r.dataset==='ANTI_WINDUP').filter(r=>r.preflight!=='ACCEPTED'||r.execution!=='TERMINATED'||r.analysisStatus!=='COMPLETE').map(r=>r.caseId+':'+r.sourceId);
+           fs.writeFileSync(dir+'/report.json',JSON.stringify({...report,selectedOnly:true,fullCampaignPass:false,diagnosticPlanned:diag.length,diagnosticActual:rows.length-report.actual,diagnosticIssues,stopped}));
+          }
+          if(rows.length!==4*plan.length+diag.length||stopped||rows.some(r=>r.dataset==='PRIMARY'||r.dataset==='COVERAGE'?!determinate(r):r.execution!=='TERMINATED'||r.analysisStatus!=='COMPLETE'))process.exitCode=2;
+          JS
+          node .qualification-build/run.mjs 2>&1 | tee "$BENCHMARK_DIR/run.txt"
+      - name: Independent nonlinear and dense metric comparison on diagnostic sample
+        if: always() && steps.classicalsmoke.outcome != 'skipped'
+        run: |
+          set -euo pipefail
+          test -s evidence/wave5f-smoke/rows.jsonl
+          PYTHONPATH=research .venv/bin/python research/reference_metrics.py --benchmark-rows evidence/wave5f-smoke/rows.jsonl --output evidence/wave5f-smoke/independent.jsonl --limit 4
+      - name: Preserve classical diagnostic evidence
+        if: always()
+        run: |
+          set -euo pipefail
+          mkdir -p evidence/wave5f-smoke
+          cd evidence/wave5f-smoke
+          find . -type f ! -name evidence.sha256 -print0 | sort -z | xargs -0 sha256sum > evidence.sha256
+      - name: Upload classical diagnostic evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: balance-lab-wave5f-smoke-${{ github.run_id }}
+          path: evidence/wave5f-smoke/
+          retention-days: 14
       - name: Preserve candidate and actual evidence
         if: always()
         run: |
@@ -268,3 +351,217 @@ jobs:
           path: evidence/wave4-campaign/
           if-no-files-found: error
           retention-days: 30
+
+  wave5f-high-gain-diagnostic:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'wave3a/pid-kernel'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: '3.13.18'
+          check-latest: false
+      - name: Retain independently refined high-gain trajectories, fail on disagreement
+        run: |
+          set -euo pipefail
+          mkdir -p evidence/high-gain
+          git rev-parse HEAD > evidence/high-gain/commit.txt
+          python -m venv .venv
+          .venv/bin/python -m pip install --require-hashes --only-binary=:all: -r research/requirements.lock.txt
+          PYTHONPATH=research .venv/bin/python research/generate_reference.py --high-gain-refinement --output evidence/high-gain/refinement.json
+      - name: Upload unresolved diagnostic regardless of outcome
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: balance-lab-high-gain-refinement-${{ github.run_id }}
+          path: evidence/high-gain/
+          retention-days: 30
+
+  wave5f-classical:
+    # Dedicated immutable qualification branch: do not launch another campaign on each development commit.
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'wave5f/classical-qualification'
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        period: [5000,10000,25000,50000]
+        shard: [0,1,2,3,4]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22.23.5'
+          package-manager-cache: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: '3.13.18'
+          check-latest: false
+      - name: Execute registered shard and retain raw accepted traces
+        env:
+          BENCHMARK_DIR: evidence/classical
+          BENCHMARK_MODE: full
+          PERIOD_US: ${{ matrix.period }}
+          SHARD: ${{ matrix.shard }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$BENCHMARK_DIR"
+          git rev-parse HEAD > "$BENCHMARK_DIR/commit.txt"
+          npm ci --ignore-scripts --strict-peer-deps --engine-strict --no-audit --no-fund
+          npm run typecheck
+          ./node_modules/.bin/tsc --noEmit false --outDir .qualification-build
+          cat > .qualification-build/run.mjs <<'JS'
+          import fs from 'node:fs';
+          import {gzipSync} from 'node:zlib';
+          import {validateFixedDesign} from './src/control/fixedDesign.js';
+          import {cases,diagnostics} from './src/qualification/scenarios.js';
+          import {makeIdentity,runClassicalCase,runDiagnostic} from './src/qualification/classical.js';
+          import {classicalReport,determinate} from './src/qualification/report.js';
+          import {createHash} from 'node:crypto';
+          const dir=process.env.BENCHMARK_DIR;
+          fs.mkdirSync(dir+'/traces',{recursive:true});
+          const bytes=fs.readFileSync('models/fixed-minimax.json');
+          const admitted=validateFixedDesign(bytes);
+          if(!admitted.ok)throw Error(admitted.detail);
+          const fixed=admitted.value,build=createHash('sha256').update(fs.readFileSync(dir+'/commit.txt')).digest('hex');
+          const artifactManifest=createHash('sha256').update(bytes).digest('hex');
+          const identity=makeIdentity(build,artifactManifest,fixed);
+          const all=cases(),mode=process.env.BENCHMARK_MODE??'smoke';
+          let plan,diag=[];
+          if(mode==='smoke'){
+            // Frozen first primary case at each period; no outcome-based selection.
+            plan=[5000,10000,25000,50000].map(t=>all.find(c=>c.tsUs===t&&c.dataset==='PRIMARY'));
+          }else if(mode==='diagnostics'){
+            plan=[];const d=diagnostics();if(!d.ok)throw Error(d.detail);diag=d.value;
+          }else{
+            const period=Number(process.env.PERIOD_US),shard=Number(process.env.SHARD);
+            if(![5000,10000,25000,50000].includes(period)||!Number.isInteger(shard)||shard<0||shard>=5)throw Error('Invalid registered shard');
+            plan=all.filter(c=>c.tsUs===period).slice(shard*99,(shard+1)*99);
+            if(plan.length!==99)throw Error('Wrong shard cardinality');
+          }
+          fs.writeFileSync(dir+'/plan.json',JSON.stringify({mode,identity,all,selected:plan,diagnostics:diag}));
+          fs.writeFileSync(dir+'/rows.jsonl','');
+          const rows=[];
+          const sink=async(row,trace)=>{
+            if(trace&&row.traceRef){
+              const wire={...trace,states:Array.from(trace.states),segments:Array.from(trace.segments),commandNumbers:Array.from(trace.commandNumbers),commandFlags:Array.from(trace.commandFlags)};
+              fs.writeFileSync(dir+'/'+row.traceRef,gzipSync(JSON.stringify(wire),{level:1}));
+            }
+            fs.appendFileSync(dir+'/rows.jsonl',JSON.stringify(row)+'\n');rows.push(row);
+            console.log(JSON.stringify({caseId:row.caseId,source:row.sourceId,terminal:row.terminalReason,analysis:row.analysisStatus,diagnostic:row.diagnostic}));
+          };
+          let stopped=false;process.on('SIGTERM',()=>{stopped=true;});const hooks={cancelled:()=>stopped};
+          try{
+           for(const c of plan){if(stopped)break;await runClassicalCase(c,identity,fixed,sink,hooks);}
+           for(const d of diag){if(stopped)break;await runDiagnostic(d,identity,fixed,sink,hooks);}
+          }finally{
+           const report=classicalReport(plan,rows.filter(r=>r.dataset==='PRIMARY'||r.dataset==='COVERAGE'),identity);
+           const diagnosticIssues=rows.filter(r=>r.dataset==='REFINEMENT'||r.dataset==='ANTI_WINDUP').filter(r=>r.preflight!=='ACCEPTED'||r.execution!=='TERMINATED'||r.analysisStatus!=='COMPLETE').map(r=>r.caseId+':'+r.sourceId);
+           fs.writeFileSync(dir+'/report.json',JSON.stringify({...report,selectedOnly:true,fullCampaignPass:false,diagnosticPlanned:diag.length,diagnosticActual:rows.length-report.actual,diagnosticIssues,stopped}));
+          }
+          if(rows.length!==4*plan.length+diag.length||stopped||rows.some(r=>r.dataset==='PRIMARY'||r.dataset==='COVERAGE'?!determinate(r):r.execution!=='TERMINATED'||r.analysisStatus!=='COMPLETE'))process.exitCode=2;
+          JS
+          timeout --signal=TERM --kill-after=2m 200m node .qualification-build/run.mjs 2>&1 | tee "$BENCHMARK_DIR/run.txt"
+      - name: Preserve hashes and raw rows on failure
+        if: always()
+        run: |
+          set -euo pipefail
+          mkdir -p evidence/classical
+          cd evidence/classical
+          find . -type f ! -name evidence.sha256 -print0 | sort -z | xargs -0 sha256sum > evidence.sha256
+      - name: Archive actual shard rows and traces
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: balance-lab-classical-${{ matrix.period }}-${{ matrix.shard }}-${{ github.run_id }}
+          path: evidence/classical/
+          retention-days: 7
+
+  wave5f-diagnostics:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'wave5f/classical-qualification'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22.23.5'
+          package-manager-cache: false
+      - name: Execute all registered supplementary cases
+        env:
+          BENCHMARK_DIR: evidence/classical-diagnostics
+          BENCHMARK_MODE: diagnostics
+        run: |
+          set -euo pipefail
+          mkdir -p "$BENCHMARK_DIR"
+          git rev-parse HEAD > "$BENCHMARK_DIR/commit.txt"
+          npm ci --ignore-scripts --strict-peer-deps --engine-strict --no-audit --no-fund
+          ./node_modules/.bin/tsc --noEmit false --outDir .qualification-build
+          cat > .qualification-build/run.mjs <<'JS'
+          import fs from 'node:fs';
+          import {gzipSync} from 'node:zlib';
+          import {validateFixedDesign} from './src/control/fixedDesign.js';
+          import {cases,diagnostics} from './src/qualification/scenarios.js';
+          import {makeIdentity,runClassicalCase,runDiagnostic} from './src/qualification/classical.js';
+          import {classicalReport,determinate} from './src/qualification/report.js';
+          import {createHash} from 'node:crypto';
+          const dir=process.env.BENCHMARK_DIR;
+          fs.mkdirSync(dir+'/traces',{recursive:true});
+          const bytes=fs.readFileSync('models/fixed-minimax.json');
+          const admitted=validateFixedDesign(bytes);
+          if(!admitted.ok)throw Error(admitted.detail);
+          const fixed=admitted.value,build=createHash('sha256').update(fs.readFileSync(dir+'/commit.txt')).digest('hex');
+          const artifactManifest=createHash('sha256').update(bytes).digest('hex');
+          const identity=makeIdentity(build,artifactManifest,fixed);
+          const all=cases(),mode=process.env.BENCHMARK_MODE??'smoke';
+          let plan,diag=[];
+          if(mode==='smoke'){
+            // Frozen first primary case at each period; no outcome-based selection.
+            plan=[5000,10000,25000,50000].map(t=>all.find(c=>c.tsUs===t&&c.dataset==='PRIMARY'));
+          }else if(mode==='diagnostics'){
+            plan=[];const d=diagnostics();if(!d.ok)throw Error(d.detail);diag=d.value;
+          }else{
+            const period=Number(process.env.PERIOD_US),shard=Number(process.env.SHARD);
+            if(![5000,10000,25000,50000].includes(period)||!Number.isInteger(shard)||shard<0||shard>=5)throw Error('Invalid registered shard');
+            plan=all.filter(c=>c.tsUs===period).slice(shard*99,(shard+1)*99);
+            if(plan.length!==99)throw Error('Wrong shard cardinality');
+          }
+          fs.writeFileSync(dir+'/plan.json',JSON.stringify({mode,identity,all,selected:plan,diagnostics:diag}));
+          fs.writeFileSync(dir+'/rows.jsonl','');
+          const rows=[];
+          const sink=async(row,trace)=>{
+            if(trace&&row.traceRef){
+              const wire={...trace,states:Array.from(trace.states),segments:Array.from(trace.segments),commandNumbers:Array.from(trace.commandNumbers),commandFlags:Array.from(trace.commandFlags)};
+              fs.writeFileSync(dir+'/'+row.traceRef,gzipSync(JSON.stringify(wire),{level:1}));
+            }
+            fs.appendFileSync(dir+'/rows.jsonl',JSON.stringify(row)+'\n');rows.push(row);
+            console.log(JSON.stringify({caseId:row.caseId,source:row.sourceId,terminal:row.terminalReason,analysis:row.analysisStatus,diagnostic:row.diagnostic}));
+          };
+          let stopped=false;process.on('SIGTERM',()=>{stopped=true;});const hooks={cancelled:()=>stopped};
+          try{
+           for(const c of plan){if(stopped)break;await runClassicalCase(c,identity,fixed,sink,hooks);}
+           for(const d of diag){if(stopped)break;await runDiagnostic(d,identity,fixed,sink,hooks);}
+          }finally{
+           const report=classicalReport(plan,rows.filter(r=>r.dataset==='PRIMARY'||r.dataset==='COVERAGE'),identity);
+           const diagnosticIssues=rows.filter(r=>r.dataset==='REFINEMENT'||r.dataset==='ANTI_WINDUP').filter(r=>r.preflight!=='ACCEPTED'||r.execution!=='TERMINATED'||r.analysisStatus!=='COMPLETE').map(r=>r.caseId+':'+r.sourceId);
+           fs.writeFileSync(dir+'/report.json',JSON.stringify({...report,selectedOnly:true,fullCampaignPass:false,diagnosticPlanned:diag.length,diagnosticActual:rows.length-report.actual,diagnosticIssues,stopped}));
+          }
+          if(rows.length!==4*plan.length+diag.length||stopped||rows.some(r=>r.dataset==='PRIMARY'||r.dataset==='COVERAGE'?!determinate(r):r.execution!=='TERMINATED'||r.analysisStatus!=='COMPLETE'))process.exitCode=2;
+          JS
+          timeout --signal=TERM --kill-after=2m 150m node .qualification-build/run.mjs 2>&1 | tee "$BENCHMARK_DIR/run.txt"
+      - name: Archive supplementary evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: balance-lab-classical-diagnostics-${{ github.run_id }}
+          path: evidence/classical-diagnostics/
+          retention-days: 7
