@@ -124,6 +124,37 @@ export function exactPolynomialSign(c:readonly number[],level:number,q:number,de
  if(derivative)p=b.derivative(p);else p[0]=b.minus(p[0]??ZERO,b.from(level));
  return sign(b.eval(b.integerize(b.trim(p)),b.from(q)));
 }
+// Proof handles are local to this module, never serialized with public root records.
+type Proof={b:Exact;p:Poly;ip:IntPoly;i:Interval};
+const proofs=new WeakMap<RootEnclosure,Proof>();
+/** Compare a certified root's exact affine time to an exact binary64 end minus dwell.
+ * -1 means root strictly earlier, 0 equality, 1 later, null unresolved.
+ */
+export function compareRootToDwell(root:RootEnclosure,t0:number,dt:number,end:number,dwell:number):number|null{
+ const h=proofs.get(root);if(!h)return null;
+ try{
+  const {b,i,ip}=h,q=b.over(b.minus(b.minus(b.from(end),b.from(dwell)),b.from(t0)),b.from(dt));
+  if(b.cmp(i.r,q)<0)return -1;if(b.cmp(i.l,q)>0)return 1;
+  if(b.eval(ip,q)===0n)return 0;
+  return null;
+ }catch{return null;}
+}
+export function compareStoredToDwell(start:number,end:number,dwell:number):number|null{
+ try{const b=new Exact(()=>false);return b.cmp(b.from(start),b.minus(b.from(end),b.from(dwell)));}catch{return null;}
+}
+/** Establish equality only by a common exact root in the intersection of unique enclosures. */
+export function sameCertifiedRoot(a:RootEnclosure,d:RootEnclosure):boolean{
+ if(a===d)return true;
+ const x=proofs.get(a),y=proofs.get(d);if(!x||!y)return false;
+ try{
+  const b=x.b,l=b.cmp(x.i.l,y.i.l)>=0?x.i.l:y.i.l,r=b.cmp(x.i.r,y.i.r)<=0?x.i.r:y.i.r;
+  if(b.cmp(l,r)>0)return false;
+  let p=x.p,q=y.p;while(q.length){const rem=b.divide(p,q).rem;p=q;q=b.normalize(rem);}
+  if(p.length<2)return false;
+  const ip=b.integerize(p);
+  return b.eval(ip,l)===0n||b.eval(ip,r)===0n||b.count(b.sturm(p),l,r)===1;
+ }catch{return false;}
+}
 export function realRoots(c:readonly number[],options:RootOptions={}):Result<RootSet>{
  const {lo=0,hi=1,level=0,trialDtS=1,timeToleranceS=1e-10,residualTolerance=1e-9,derivative=false,cancelled=()=>false}=options;
  if(!Array.isArray(c)||c.length<1||c.length>4||!Array.from(c).every(Number.isFinite)||![lo,hi,level,trialDtS,timeToleranceS,residualTolerance].every(Number.isFinite)||lo<0||hi>1||lo>hi||trialDtS<=0||timeToleranceS<=0||residualTolerance<=0||(derivative&&level!==0))return fault('NUMERICAL_FAULT','Invalid polynomial root inputs');
@@ -185,6 +216,7 @@ export function realRoots(c:readonly number[],options:RootOptions={}):Result<Roo
   out[j-1]=publish(certs[j-1]!);out[j]=publish(certs[j]!);
   if(!good(out[j-1]!)||!good(out[j]!))throw Error('Root refinement failed published tolerance');
  }
+ for(let j=0;j<out.length;j++)proofs.set(out[j]!,{b,p,ip,i:certs[j]!});
  return out.length?{ok:true,value:Object.freeze({kind:'FINITE',roots:Object.freeze(out)})}:empty('NONE');
  }catch(e){return fault(e instanceof Cancelled?'CANCELLED':'ANALYSIS_UNAVAILABLE',e instanceof Error?e.message:'Exact root proof failed');}
 }
