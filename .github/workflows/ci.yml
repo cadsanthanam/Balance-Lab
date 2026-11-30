@@ -138,12 +138,14 @@ jobs:
               assert hashlib.sha256(pathlib.Path(name).read_bytes()).hexdigest()==r['toolchain'][key]
           import csv
           manifest=list(csv.DictReader(pathlib.Path('docs/BL_FILE_BUILD_MANIFEST.csv').open()))
-          expected={x['path'] for x in manifest if int(x['wave'])<=4}
+          wave5a={'src/experiments/presets.ts','src/experiments/config.ts','src/analysis/windows.ts','src/analysis/quadrature.ts','tests/unit/experiments.test.ts','tests/unit/metrics.test.ts'}
+          assert wave5a <= {x['path'] for x in manifest if int(x['wave'])==5}
+          expected={x['path'] for x in manifest if int(x['wave'])<=4} | wave5a
           actual=set(subprocess.check_output(['git','ls-files','-z']).decode().strip('\x00').split('\x00'))
           missing=expected-actual
           assert not actual-expected, sorted(actual-expected)
           assert missing=={'models/fixed-minimax.json'},sorted(missing)
-          pathlib.Path('evidence/wave4/scope.json').write_text(json.dumps({'candidateOnly':True,'gates':'OPEN','missing':sorted(missing),'tracked':len(actual)}))
+          pathlib.Path('evidence/wave4/scope.json').write_text(json.dumps({'candidateOnly':True,'scope':'Wave 4 + explicit Wave 5A paths','gates':'OPEN','missing':sorted(missing),'tracked':len(actual)}))
           PY
       - name: Locked JavaScript installation
         id: jsinstall
@@ -193,9 +195,9 @@ jobs:
           retention-days: 30
 
   wave4-campaign:
-    # Four independent sampling-period shards, 43 oracle configurations / 129 candidate runs each.
+    # Full campaign stays attached to the exact Wave 4F candidate; no duplicate campaign on Wave 5A.
     needs: wave4-candidate
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'wave3a/pid-kernel'
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'wave3a/pid-kernel' && github.event.pull_request.head.sha == '0870ab5a1f7aa6c8e919bb19f51fd63e88273a30'
     strategy:
       fail-fast: false
       matrix:
