@@ -85,3 +85,144 @@ def test_oracle_failure_preserves_numeric_record(monkeypatch):
 def test_canonical_bytes_known_values():
     assert d.canonical_bytes({"z":-0.,"a":[1.,1e-6,1e-7,1e20,1e21]})==b'{"a":[1,0.000001,1e-7,100000000000000000000,1e+21],"z":0}'
     with pytest.raises(ValueError):d.canonical_bytes(float("nan"))
+
+
+# Wave 6B: synthetic, non-registered numerical fixtures only.
+import train_model as tm
+import json
+import warnings
+from dataclasses import replace
+from sklearn.exceptions import ConvergenceWarning
+from threadpoolctl import threadpool_limits
+
+def test_frozen_constructor_exact():
+    expected=dict(loss="squared_error",activation="tanh",solver="lbfgs",hidden_layer_sizes=(16,16),
+        alpha=1e-4,max_iter=3000,max_fun=30000,tol=1e-10,random_state=73,early_stopping=False,
+        warm_start=False,shuffle=True,batch_size="auto",learning_rate="constant",learning_rate_init=.001,
+        power_t=.5,verbose=False,momentum=.9,nesterovs_momentum=True,validation_fraction=.1,
+        beta_1=.9,beta_2=.999,epsilon=1e-8,n_iter_no_change=10)
+    assert tm.check_constructor().get_params(deep=False)==expected
+    config=tm.mlp_config();config["alpha"]=99
+    assert tm.mlp_config()==expected
+    assert len(expected)==24
+
+def test_train_only_scaler_and_no_mutation():
+    a=np.array([[1.,2.],[3.,4.],[5.,8.],[7.,16.]])
+    s=tm.fit_scaler(a,2)
+    expected=np.array([4.,7.5])
+    assert np.array_equal(s.mean,expected)
+    assert np.allclose(s.variance,np.mean((a-expected)**2,axis=0))
+    raw=s.mean.tobytes()+s.scale.tobytes()+s.variance.tobytes()
+    v=np.array([[1000.,-999.]])
+    assert np.allclose(s.inverse(s.transform(v)),v)
+    assert raw==s.mean.tobytes()+s.scale.tobytes()+s.variance.tobytes()
+    with pytest.raises(ValueError):s.mean.setflags(write=True)
+    assert np.array_equal(a,np.array([[1.,2.],[3.,4.],[5.,8.],[7.,16.]]))
+
+@pytest.mark.parametrize("x",[np.array([[1.,2.],[1.,4.]]),np.array([[1.,2.],[3.,np.inf]]),
+    np.array([[1.,2.],[3.,4.]],dtype=np.float32),np.array([[1.,2.],[3.,4.]])[:,::-1]])
+def test_scaler_rejects_invalid_or_constant(x):
+    with pytest.raises((ValueError,ArithmeticError)):tm.fit_scaler(x,2)
+
+def test_ols_independent_orientation_and_rank():
+    x,y=tm.fixture_arrays()
+    with threadpool_limits(limits=1):
+        r=tm.fit_regression(x,y)
+    assert r.rank==2 and r.weights.shape==(2,3)
+    assert np.allclose(r.weights,[[2.,-1.,.5],[-.5,3.,2.]],atol=1e-12)
+    assert np.allclose(r.intercept,[10.,4.,2.],atol=1e-12)
+    assert r.max_prediction_error<1e-9
+    with pytest.raises(ValueError):r.weights.setflags(write=True)
+    x=np.array([[.1,.4],[.2,.4],[.3,.4],[.4,.4]])
+    with pytest.raises(ValueError,match="rank"):tm.fit_regression(x,np.ones((4,3)))
+
+def test_noncanonical_zero_not_fit():
+    x=np.array([[0.,.3],[.2,.4],[.3,.5]])
+    with pytest.raises(ValueError,match="noncanonical"):tm.fit_network(x,np.ones((3,3)))
+    with pytest.raises(ValueError,match="noncanonical"):tm.fit_regression(x,np.ones((3,3)))
+
+@pytest.fixture(scope="module")
+def constructed_fit():
+    x,y=tm.fixture_arrays()
+    with threadpool_limits(limits=1):
+        return tm.fit_network(x,y)
+
+def test_actual_constructed_network_forward_parity(constructed_fit):
+    n,xs,ys,p,liberr,nperr=constructed_fit
+    assert sum(w.size for w in n.weights)+sum(b.size for b in n.biases)==371
+    assert [w.shape for w in n.weights]==[(2,16),(16,16),(16,3)]
+    assert p.shape==(9,3) and np.isfinite(p).all()
+    assert liberr<=1e-9 and nperr<=1e-9
+    assert n.converged==(not n.warning_records and n.n_iter<3000)
+    with pytest.raises(ValueError):n.weights[0].setflags(write=True)
+    old=xs.mean.tobytes();xs.transform(np.array([[.8,.6]]));assert xs.mean.tobytes()==old
+
+def fixture_net():
+    # Constructed arithmetic fixture, not a fitted candidate; never written to disk.
+    x,y=tm.fixture_arrays();xs=tm.fit_scaler(x,2);ys=tm.fit_scaler(y,3)
+    weights=tuple(np.zeros(s,dtype=np.float64) for s in tm.SHAPES)
+    biases=tuple(np.zeros(s[1],dtype=np.float64) for s in tm.SHAPES)
+    n=tm.FrozenNetwork(weights,biases,1,0.,(),True)
+    digests={k:d.sha(("FIXTURE:"+k).encode()) for k in ("train","validation","testDefinition","coverageDefinition")}
+    return n,xs,ys,digests
+
+def test_parameter_schema_canonical_and_immutable_bytes():
+    n,xs,ys,h=fixture_net();ids=("1"*64,"2"*64,"3"*64)
+    raw=tm.parameter_bytes(n,xs,ys,h,*ids)
+    obj=json.loads(raw)
+    assert obj["schemaId"]=="BL.ML.PARAMS.1" and obj["sourceId"]=="BL.GAIN.ML.1"
+    assert obj["training"]["partitionSha256"]==h and obj["training"]["optimizer"]["converged"] is True
+    assert [l["activation"] for l in obj["layers"]]==["tanh","tanh","identity"]
+    assert len(raw)<128*1024 and raw==d.canonical_bytes(obj)
+    assert raw==tm.parameter_bytes(n,xs,ys,h,*ids)
+    assert isinstance(raw,bytes) and "testReportSha256" not in obj and "approvalStatus" not in obj
+    assert np.array_equal(tm.infer_scalar([.2,.4],n,xs,ys),ys.mean)
+
+@pytest.mark.parametrize("case",["warning","ceiling","unconverged","nonfinite","badshape","badscale","badhash","extra"])
+def test_parameter_rejects_failed_or_malformed(case):
+    n,xs,ys,h=fixture_net()
+    if case=="warning":n=replace(n,warning_records=(("ConvergenceWarning","limit"),))
+    if case=="ceiling":n=replace(n,n_iter=3000)
+    if case=="unconverged":n=replace(n,converged=False)
+    if case=="nonfinite":n=replace(n,loss=float("nan"))
+    if case=="badshape":n=replace(n,weights=(np.zeros((16,2)),*n.weights[1:]))
+    if case=="badscale":xs=replace(xs,scale=np.zeros(2))
+    if case=="badhash":h["train"]="bad"
+    if case=="extra":h["test"]="0"*64
+    with pytest.raises(ValueError):tm.parameter_bytes(n,xs,ys,h,"1"*64,"2"*64,"3"*64)
+
+def test_optimizer_warning_cannot_advance():
+    model=tm.check_constructor()
+    model.n_features_in_=2;model.n_outputs_=3;model.n_layers_=4;model.out_activation_="identity"
+    model.n_iter_=12;model.loss_=.01
+    model.coefs_=[np.zeros(s) for s in tm.SHAPES];model.intercepts_=[np.zeros(s[1]) for s in tm.SHAPES]
+    with warnings.catch_warnings(record=True) as capture:
+        warnings.simplefilter("always");warnings.warn("iteration fixture",ConvergenceWarning)
+    n=tm.freeze_estimator(model,capture)
+    assert not n.converged and n.warning_records[0][0]=="ConvergenceWarning"
+    model.n_iter_=3000
+    assert not tm.freeze_estimator(model,[]).converged
+
+def test_registered_training_fails_before_data_or_fit(monkeypatch,tmp_path):
+    def forbidden(*a,**kw):raise AssertionError("training data/fit accessed")
+    monkeypatch.setattr(tm,"_strict_training_rows",forbidden)
+    monkeypatch.setattr(tm,"fit_network",forbidden)
+    monkeypatch.setattr(tm,"fit_regression",forbidden)
+    monkeypatch.setattr(tm,"partition_inputs",forbidden)
+    monkeypatch.setenv("BL_TRAINING_APPROVED","true")
+    with pytest.raises(PermissionError,match="registration"):tm.train_validation(tmp_path/"no-data",tmp_path/"no-output")
+    assert list(tmp_path.iterdir())==[]
+
+def test_partition_rejects_holdout_or_bad_hash_before_regeneration(monkeypatch):
+    def forbidden(*a,**kw):raise AssertionError("partition instantiated")
+    monkeypatch.setattr(tm,"partition_inputs",forbidden)
+    raw=b"[]"
+    with pytest.raises(ValueError,match="digest"):tm._strict_training_rows(raw,"0"*64)
+    with pytest.raises(ValueError,match="count"):tm._strict_training_rows(raw,d.sha(raw))
+
+def test_gain_metrics_per_output_and_quantile():
+    y=np.array([[1.,2.,4.],[2.,4.,8.]])
+    p=y+np.array([[1.,0.,0.],[-1.,2.,4.]])
+    a,b,c=tm.gain_summary(p,y)
+    assert a["mae"]==1 and a["rmse"]==1 and a["meanRelativeAbs"]==.75
+    assert b["p95Abs"]==1.9 and c["p95Abs"]==3.8

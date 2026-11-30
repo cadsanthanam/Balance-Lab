@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 from dataclasses import dataclass
 import inspect
+import json
 import math
 import os
 from pathlib import Path
@@ -31,7 +32,7 @@ from sklearn.neural_network import MLPRegressor
 from sklearn.preprocessing import StandardScaler
 from sklearn.linear_model import LinearRegression
 from threadpoolctl import threadpool_info
-from dataset import PROFILE,VERSION,ROOT,canonical,canonical_bytes,sha,file_sha
+from dataset import PROFILE,VERSION,ROOT,canonical,canonical_bytes,sha,file_sha,feature_record,partition_inputs
 
 SHAPES=((2,16),(16,16),(16,3))
 ACTIVATIONS=("tanh","tanh","identity")
@@ -178,6 +179,8 @@ def infer_scalar(pair,network,xs,ys):
 def fit_network(x,y):
     # Private numerical primitive; registered entry is separately fail-closed.
     matrix(x,2);matrix(y,3,len(x))
+    for m,h in x:
+        require(canonical(float(m),float(h))==(m,h),"noncanonical feature in fit")
     xs,ys=fit_scaler(x,2),fit_scaler(y,3)
     xn,yn=xs.transform(x),ys.transform(y)
     model=check_constructor()
@@ -294,6 +297,85 @@ def parameter_bytes(net,xs,ys,partitions,code_sha,config_sha,environment_sha):
     raw=canonical_bytes(obj)
     require(len(raw)<=LIMIT,"parameter byte limit")
     return raw
+
+
+def _strict_training_rows(raw,expected_sha):
+    """Only the registered train partition is accepted; no generic data loader.
+
+    The caller must already hold trusted source/registration admission. This
+    numerical guard does not create authorization from a supplied digest.
+    """
+    require(is_digest(expected_sha) and len(raw)<=2*1024*1024 and sha(raw)==expected_sha,
+            "training partition byte/digest mismatch")
+    def pairs(items):
+        out={}
+        for k,v in items:
+            require(k not in out,"duplicate JSON key")
+            out[k]=v
+        return out
+    def bad_constant(s):raise ValueError("invalid numeric constant "+s)
+    rows=json.loads(raw.decode("utf-8"),object_pairs_hook=pairs,parse_constant=bad_constant)
+    require(type(rows) is list and len(rows)==TRAIN_COUNT,"training partition count")
+    require(canonical_bytes(rows)==raw,"noncanonical training partition")
+    expected=partition_inputs("train") # only after registered gate, never test or validation
+    x=[];y=[];keys=set()
+    fields={"rowId","role","rawFeatures","canonicalFeatures","featureKey","target",
+            "independentTarget","absoluteError","solveResidual","poleResidual",
+            "independentPoleResidual","status"}
+    for row,(row_id,role,m,h) in zip(rows,expected,strict=True):
+        require(type(row) is dict and set(row)==fields,"training row schema")
+        require(row["rowId"]==row_id and row["role"]==role and row["status"]=="PASS","training row identity")
+        features=feature_record(m,h)
+        require(all(canonical_bytes(row[k])==canonical_bytes(v) for k,v in features.items()),
+                "training row feature mismatch")
+        require(row["featureKey"] not in keys,"training key collision");keys.add(row["featureKey"])
+        def finite_number(v):return type(v) in (int,float) and math.isfinite(v)
+        for name in ("target","independentTarget"):
+            g=row[name]
+            require(type(g) is list and len(g)==3 and all(finite_number(v) and 0<v<=cap for v,cap in zip(g,(80,120,20))),
+                    "training target bounds")
+        g,ref=row["target"],row["independentTarget"]
+        err=[abs(a-b) for a,b in zip(g,ref,strict=True)]
+        require(canonical_bytes(row["absoluteError"])==canonical_bytes(err)
+                and all(e<=max(1e-7,1e-8*abs(b)) for e,b in zip(err,ref)),"training oracle disagreement")
+        for name,limit in (("poleResidual",1e-8),("independentPoleResidual",1e-8)):
+            require(finite_number(row[name]) and 0<=row[name]<=limit,"training pole residual")
+        require(finite_number(row["solveResidual"]) and row["solveResidual"]>=0,"invalid solve residual evidence")
+        x.append(canonical(m,h));y.append(g)
+    return matrix(np.array(x,dtype=np.float64,order="C"),2,TRAIN_COUNT),matrix(np.array(y,dtype=np.float64,order="C"),3,TRAIN_COUNT)
+
+def _fit_training_stage(train_bytes,partition_digests,source_sha,config_sha,environment_sha):
+    """Prevalidation fit and freeze, for a future trusted registered adapter.
+
+    Does not read validation/test rows; validation hash is definition/evidence
+    metadata supplied by that adapter. Parameter bytes are frozen before any
+    validation inference. No success or approval manifest is produced here.
+    """
+    require(set(partition_digests)=={"train","validation","testDefinition","coverageDefinition"}
+            and all(is_digest(v) for v in partition_digests.values()),"partition binding")
+    require(is_digest(source_sha) and config_sha==sha(canonical_bytes(training_config())),
+            "training source/config identity")
+    require(environment_sha==sha(canonical_bytes(verify_environment())),"training environment identity")
+    x,y=_strict_training_rows(train_bytes,partition_digests["train"])
+    net,xs,ys,p,liberr,nperr=fit_network(x,y)
+    log=dict(optimizer=net.optimizer(),count=len(x),partitionSha256=dict(partition_digests),
+             configSha256=config_sha,codeSha256=source_sha,environmentSha256=environment_sha,
+             trainOnlyScalers=dict(xMean=xs.mean.tolist(),xVariance=xs.variance.tolist(),xScale=xs.scale.tolist(),
+                 yMean=ys.mean.tolist(),yVariance=ys.variance.tolist(),yScale=ys.scale.tolist()),
+             trainGainErrors=gain_summary(p,y),forwardParity=dict(maxLibraryError=liberr,maxNumpyError=nperr),
+             lockedTestStatus="NOT_OPENED",qualificationStage="FAILED")
+    if not net.converged:return None,None,log
+    try:
+        reg=fit_regression(x,y)
+        raw=parameter_bytes(net,xs,ys,partition_digests,source_sha,config_sha,environment_sha)
+        log.update(qualificationStage="FITTED",parameterSha256=sha(raw),
+            regression=dict(rank=reg.rank,singular=reg.singular.tolist(),rankTolerance=reg.rank_tolerance,
+                            maxCoefficientError=reg.max_coefficient_error,maxPredictionError=reg.max_prediction_error))
+        # The typed immutable regression result is not an adopted F090 wire schema.
+        return raw,reg,log
+    except Exception as exc:
+        log["diagnostic"]=str(exc)
+        return None,None,log
 
 def _registered_training_admission():
     # No owner-approved candidate registration exists in the frozen repository.
