@@ -212,7 +212,7 @@ jobs:
           const p=read('protocol.json'),r=read('development-report.json').value;
           assert.equal(r.status,'PASS');assert.equal(r.scope,'DEVELOPMENT_ONLY');assert.equal(r.lockedTestStatus,'NOT_OPENED');
           assert.equal(r.protocolSha256,p.digest);
-          assert.deepEqual(p.value.partitions.lockedTest,{seed:75,count:500});
+          assert.equal(p.value.partitions.lockedTest.seed,75);assert.equal(p.value.partitions.lockedTest.count,500);assert.deepEqual(Object.keys(p.value.partitions.lockedTest).sort(),['count','seed']);
           assert.deepEqual(r.partitions.map(x=>x.role),['train','validation']);
           const seen=new Set(),results=[],failures=[];
           for(const [idx,role] of ['train','validation'].entries()){
