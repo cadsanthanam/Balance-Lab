@@ -351,6 +351,7 @@ def _fit_training_stage(train_bytes,partition_digests,source_sha,config_sha,envi
     metadata supplied by that adapter. Parameter bytes are frozen before any
     validation inference. No success or approval manifest is produced here.
     """
+    _registered_training_admission()  # defense in depth for direct stage invocation
     require(set(partition_digests)=={"train","validation","testDefinition","coverageDefinition"}
             and all(is_digest(v) for v in partition_digests.values()),"partition binding")
     require(is_digest(source_sha) and config_sha==sha(canonical_bytes(training_config())),

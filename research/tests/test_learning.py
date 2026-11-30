@@ -211,6 +211,7 @@ def test_registered_training_fails_before_data_or_fit(monkeypatch,tmp_path):
     monkeypatch.setattr(tm,"partition_inputs",forbidden)
     monkeypatch.setenv("BL_TRAINING_APPROVED","true")
     with pytest.raises(PermissionError,match="registration"):tm.train_validation(tmp_path/"no-data",tmp_path/"no-output")
+    with pytest.raises(PermissionError,match="registration"):tm._fit_training_stage(b"",{},None,None,None)
     assert list(tmp_path.iterdir())==[]
 
 def test_partition_rejects_holdout_or_bad_hash_before_regeneration(monkeypatch):
@@ -226,3 +227,36 @@ def test_gain_metrics_per_output_and_quantile():
     a,b,c=tm.gain_summary(p,y)
     assert a["mae"]==1 and a["rmse"]==1 and a["meanRelativeAbs"]==.75
     assert b["p95Abs"]==1.9 and c["p95Abs"]==3.8
+
+
+def test_training_row_loader_constructed_fixture_and_rejection(monkeypatch):
+    # Only constructed rows; never read the actual development partition here.
+    pairs=[("TRAIN-0001","TRAIN_RANDOM",.13,.33),("TRAIN-0002","TRAIN_ANCHOR",0.,.45)]
+    monkeypatch.setattr(tm,"TRAIN_COUNT",2)
+    def expected(role):
+        assert role=="train"
+        return pairs
+    monkeypatch.setattr(tm,"partition_inputs",expected)
+    rows=[]
+    for row_id,role,m,h in pairs:
+        rows.append(dict(rowId=row_id,role=role,**d.feature_record(m,h),
+            target=[10.,4.,2.],independentTarget=[10.,4.,2.],absoluteError=[0.,0.,0.],
+            solveResidual=0.,poleResidual=0.,independentPoleResidual=0.,status="PASS"))
+    def load(v):
+        raw=d.canonical_bytes(v);return tm._strict_training_rows(raw,d.sha(raw))
+    x,y=load(rows)
+    assert np.array_equal(x,[[.13,.33],[0.,.45]]) and np.array_equal(y,[[10.,4.,2.],[10.,4.,2.]])
+    bad=[dict(rows[0],role="VALIDATION_RANDOM"),rows[1]]
+    with pytest.raises(ValueError,match="identity"):load(bad)
+    bad=[dict(rows[0],target=[True,4.,2.]),rows[1]]
+    with pytest.raises(ValueError,match="bounds"):load(bad)
+    bad=[dict(rows[0],poleResidual=1e-7),rows[1]]
+    with pytest.raises(ValueError,match="pole"):load(bad)
+    raw=b'[{"a":1,"a":2}]'
+    with pytest.raises(ValueError,match="duplicate"):tm._strict_training_rows(raw,d.sha(raw))
+
+def test_pinned_environment_rejects_drift(monkeypatch):
+    env=tm.environment()
+    env["python"]="0.0.0"
+    monkeypatch.setattr(tm,"environment",lambda:env)
+    with pytest.raises(ValueError,match="pinned dependency"):tm.verify_environment()
