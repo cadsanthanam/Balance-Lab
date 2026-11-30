@@ -1,6 +1,6 @@
 /** BL04-R007–R009: status-aware, deterministic dense metric integration. */
 import {METRIC_REGISTRY} from '../core/contracts.js';
-import type {MetricId,MetricValue,MetricStatus,Result,TraceStore,Window,TimingOutcome,Segment,State,CommandInterval,PlantDefinition,AnalysisStatus} from '../core/contracts.js';
+import type {MetricId,MetricValue,MetricStatus,Result,TraceStore,Window,TimingOutcome,Segment,State,CommandInterval,PlantDefinition,AnalysisStatus,RootSet} from '../core/contracts.js';
 import {energy} from '../physics/plant.js';
 import {denseFromSegment,evaluateCubic} from '../runtime/dense.js';
 import type {Cubic} from '../runtime/dense.js';
@@ -35,8 +35,10 @@ function integrate(c:Cubic,o:Overlap,f:(x:number,q:number)=>number):number{
  return get(gauss4(o.trialDtS,o.qL,o.qR,q=>f(evaluateCubic(c,q),q)));
 }
 function polynomialBound(c:Cubic):number{let sum=0;for(const v of c)sum=nextUp(sum+Math.abs(v));return sum;}
-function absoluteIntegrals(c:Cubic,o:Overlap,weight:(q:number)=>number,weightBound:number,cancelled:()=>boolean):{value:number;bound:number}{
- const roots=get(realRoots(c,{lo:o.qL,hi:o.qR,trialDtS:o.trialDtS,timeToleranceS:1e-9,residualTolerance:rootTolerance(c,0),cancelled}));
+function zeroRoots(c:Cubic,o:Overlap,cancelled:()=>boolean):RootSet{
+ return get(realRoots(c,{lo:o.qL,hi:o.qR,trialDtS:o.trialDtS,timeToleranceS:1e-9,residualTolerance:rootTolerance(c,0),cancelled}));
+}
+function absoluteIntegrals(c:Cubic,o:Overlap,weight:(q:number)=>number,weightBound:number,roots:RootSet):{value:number;bound:number}{
  if(roots.kind==='ALL')return {value:0,bound:0};
  const cuts=[o.qL,...roots.roots.filter(r=>r.representativeQ>o.qL&&r.representativeQ<o.qR).map(r=>r.representativeQ),o.qR];
  const sum=new NeumaierSum();let bound=0;
@@ -96,9 +98,12 @@ export async function computeWindow(input:MetricInput,w:Window,h:AnalysisHooks={
    sums.wa.add(()=>integrate(dense.omega,o,x=>tau*x));
    sums.wd.add(()=>integrate(dense.omega,o,x=>dist*x));
    // Each root-dependent total has an independent failure channel.
-   try{const v=absoluteIntegrals(dense.theta,o,()=>1,1,cancelled);sums.iae.add(()=>v.value,v.bound);}catch(e){sums.iae.invalidate(e);}
-   try{const v=absoluteIntegrals(dense.theta,o,q=>(s.t0S-w.startS)+s.trialDtS*q,w.durationS,cancelled);sums.itae.add(()=>v.value,v.bound);}catch(e){sums.itae.invalidate(e);}
-   if(tau!==0)try{const v=absoluteIntegrals(dense.omega,o,()=>Math.abs(tau),Math.abs(tau),cancelled);sums.absWa.add(()=>v.value,v.bound);}catch(e){sums.absWa.invalidate(e);}
+   try{
+    const roots=zeroRoots(dense.theta,o,cancelled);
+    try{const v=absoluteIntegrals(dense.theta,o,()=>1,1,roots);sums.iae.add(()=>v.value,v.bound);}catch(e){sums.iae.invalidate(e);}
+    try{const v=absoluteIntegrals(dense.theta,o,q=>(s.t0S-w.startS)+s.trialDtS*q,w.durationS,roots);sums.itae.add(()=>v.value,v.bound);}catch(e){sums.itae.invalidate(e);}
+   }catch(e){sums.iae.invalidate(e);sums.itae.invalidate(e);}
+   if(tau!==0)try{const v=absoluteIntegrals(dense.omega,o,()=>Math.abs(tau),Math.abs(tau),zeroRoots(dense.omega,o,cancelled));sums.absWa.add(()=>v.value,v.bound);}catch(e){sums.absWa.invalidate(e);}
    if(!bandError)try{band.add(get(bandPartition(dense,o,cancelled)),s,o);}catch(e){bandError=msg(e);}
   }
   for(const c of input.commands){

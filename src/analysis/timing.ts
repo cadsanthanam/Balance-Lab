@@ -90,7 +90,8 @@ export class BandAccumulator{
   const start=(cut:Cut)=>({cut,t0S:s.t0S,trialDtS:s.trialDtS});
   if(!p.points[0])this.suffix=null;else if(!this.suffix)this.suffix=start(p.cuts[0]!);
   for(const [i,cell] of p.cells.entries()){
-   if(!cell.inside||!p.points[i]||!p.points[i+1])this.suffix=p.points[i+1]?start(cell.right):null;
+   if(cell.inside&&(!p.points[i]||!p.points[i+1]))throw Error('Closed band cell contradicts endpoint classification');
+   if(!cell.inside)this.suffix=p.points[i+1]?start(cell.right):null;
    else if(!this.suffix)this.suffix=start(cell.left);
   }
   this.previousRight=o.rightS;this.previousInside=p.points[p.points.length-1]!;

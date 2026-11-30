@@ -71,3 +71,77 @@ describe('Original-trial overlap and compensated GL4',()=>{
   expect(get(coveredFraction(1+1e-13,1,true))).toBe(1);
  });
 });
+
+
+import {METRIC_REGISTRY} from '../../src/core/contracts.js';
+import type {State,CommandInterval,PidTransaction} from '../../src/core/contracts.js';
+import {computeWindow} from '../../src/analysis/metrics.js';
+import {analyzeTimingSegments,bandPartition} from '../../src/analysis/timing.js';
+import {ANGLE_BAND_RAD,RATE_BAND_RAD_S} from '../../src/analysis/windows.js';
+import {denseFromSegment,evaluateDense} from '../../src/runtime/dense.js';
+import {realRoots,sameCertifiedRoot,compareRootToDwell} from '../../src/runtime/roots.js';
+
+function linear(t0S:number,t1S:number,a:State,b:State):Segment{
+ const dt=t1S-t0S,rate:State=[(b[0]-a[0])/dt,(b[1]-a[1])/dt];
+ return {t0S,t1S,trialDtS:dt,qEnd:1,x0:a,x1Trial:b,f0:rate,f1:rate,commandIndex:0,dNm:.5};
+}
+function command(end=1,raw=3,applied=2):CommandInterval{
+ const transaction:PidTransaction={observation:{timeUs:0,thetaRad:0,omegaRadS:0,sensorProfileId:'BL.SENSOR.IDEAL_SAMPLE.1'},gains:{kp:0,ki:0,kd:0},errorRad:0,pNm:0,iNm:0,dNm:0,rawNm:raw,appliedNm:applied,capNm:2,xIBeforeNm:0,deltaProposedNm:0,xINextProposedNm:0,clipped:Math.abs(raw)>2,atLimit:Math.abs(applied)===2,branch:'INTEGRAL_DISABLED',antiWindup:'CONDITIONAL'};
+ return {t0S:0,t1S:end,transaction,nextStateCommitted:false};
+}
+const plant=get(createPlant(get(makePreset('EXP-01')).plant));
+describe('Dense mathematical metric oracle fixtures',()=>{
+ it('all 21 metrics against independent linear polynomial integrals',async()=>{
+  const A=1/128,B=1/32,s=linear(0,1,[A,B],[-A,-B]);
+  const result=get(await computeWindow({plant,segments:[s],commands:[command()],stateAt:t=>[A*(1-2*t),B*(1-2*t)]},makeWindow('O',0,1)));
+  const expected:Record<string,number>={peak_angle:A,final_angle:-A,final_rate:-B,iae:A/2,ise:A*A/3,itae:A/4,rms_angle:A/Math.sqrt(3),rms_rate:B/Math.sqrt(3),band_time_fraction:1,peak_raw_torque:3,peak_applied_torque:2,torque_squared_integral:4,torque_rms:2,clipped_duration:1,clipped_fraction:1,at_limit_duration:1,actuator_work_signed:0,actuator_work_absolute:B,disturbance_work_signed:0,damping_loss:plant.dampingNmSRad*B*B/3,energy_balance_residual:plant.dampingNmSRad*B*B/3};
+  expect(result.size).toBe(21);
+  for(const [id] of METRIC_REGISTRY){const r=result.get(id);expect(r?.status,id+' '+r?.diagnostic).toBe('VALID');expect(r?.value,id).toBeCloseTo(expected[id]!,10);}
+ });
+ it('singleton exact zero and null semantics',async()=>{
+  const r=get(await computeWindow({plant,segments:[],commands:[],stateAt:()=>[.1,.2]},makeWindow('O',0,0)));
+  expect(r.get('peak_angle')?.value).toBe(.1);expect(r.get('final_rate')?.value).toBe(.2);expect(r.get('iae')?.value).toBe(0);
+  expect(r.get('energy_balance_residual')?.value).toBe(0);expect(r.get('rms_angle')).toMatchObject({status:'UNAVAILABLE',value:null});expect(r.get('peak_raw_torque')?.value).toBeNull();
+ });
+ it('stationary extrema and accepted partial trial, not trial endpoint',async()=>{
+  const s:Segment={t0S:0,t1S:.75,trialDtS:1,qEnd:.75,x0:[0,0],x1Trial:[0,0],f0:[1,0],f1:[-1,0],commandIndex:0,dNm:0};
+  const d=get(denseFromSegment(s));const r=get(await computeWindow({plant,segments:[s],commands:[command(.75,2,2)],stateAt:t=>get(evaluateDense(d,t))},makeWindow('O',0,.75)));
+  expect(r.get('peak_angle')?.value).toBeCloseTo(.25,12);expect(r.get('final_angle')?.value).toBeCloseTo(.1875,12);
+  expect(r.get('iae')?.value).toBeCloseTo(.75**2/2-.75**3/3,12);
+  expect(r.get('clipped_duration')?.value).toBe(0);expect(r.get('at_limit_duration')?.value).toBe(.75);
+ });
+ it('cancellation and missing coverage fail without partial values',async()=>{
+  const s=linear(0,1,[0,0],[0,0]),input={plant,segments:[s],commands:[command()],stateAt:()=>[0,0] as State};
+  const r=await computeWindow(input,makeWindow('O',0,1),{cancelled:()=>true});expect(r.ok).toBe(false);if(!r.ok)expect(r.code).toBe('CANCELLED');
+  expect((await computeWindow({...input,commands:[]},makeWindow('O',0,1))).ok).toBe(false);
+ });
+});
+describe('Certified sustained closed-band entry',()=>{
+ const alpha=ANGLE_BAND_RAD,beta=RATE_BAND_RAD_S;
+ it('constant equality is in band for entire intended window',()=>{
+  const s=linear(0,1,[alpha,beta],[alpha,beta]);const result=analyzeTimingSegments([s],makeWindow('INITIAL',0,1));
+  expect(result).toMatchObject({status:'SETTLED',valueS:0});
+ });
+ it('exact root dwell equality passes, shortened observation fails',()=>{
+  const s=linear(0,1,[2*alpha,0],[0,0]);
+  expect(analyzeTimingSegments([s],makeWindow('INITIAL',0,1))).toMatchObject({status:'SETTLED',valueS:.5});
+  expect(analyzeTimingSegments([s],makeWindow('INITIAL',0,.999999))).toMatchObject({status:'NOT_SETTLED',valueS:null});
+ });
+ it('post time relative to pulse end',()=>{
+  const s=linear(2.75,3.75,[2*alpha,0],[0,0]);
+  expect(analyzeTimingSegments([s],makeWindow('POST',2.75,3.75))).toMatchObject({status:'RECOVERED',valueS:.5});
+ });
+ it('earlier dwell cannot survive a later exit',()=>{
+  const a=linear(0,.75,[0,0],[0,0]),b=linear(.75,1,[0,0],[2*alpha,0]);
+  expect(analyzeTimingSegments([a,b],makeWindow('INITIAL',0,1))).toMatchObject({status:'NOT_SETTLED',valueS:null});
+ });
+ it('simultaneous angle/rate crossing requires proven common root',()=>{
+  const s=linear(0,1,[2*alpha,2*beta],[0,0]),d=get(denseFromSegment(s)),o=get(acceptedOverlap(s,makeWindow('O',0,1)))!;
+  const p=get(bandPartition(d,o));expect(p.cuts).toHaveLength(3);expect(p.insideDurationS).toBe(.5);
+ });
+ it('exact common irrational root and distinct nearby root are distinguished',()=>{
+  const a=get(realRoots([-.5,0,1])).roots[0]!,b=get(realRoots([-1,0,2])).roots[0]!,c=get(realRoots([-.500000000001,0,1])).roots[0]!;
+  expect(sameCertifiedRoot(a,b)).toBe(true);expect(sameCertifiedRoot(a,c)).toBe(false);
+  const q=get(realRoots([-.5,1])).roots[0]!;expect(compareRootToDwell(q,0,1,1,.5)).toBe(0);
+ });
+});
