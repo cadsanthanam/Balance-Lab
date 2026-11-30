@@ -140,14 +140,14 @@ jobs:
           manifest=list(csv.DictReader(pathlib.Path('docs/BL_FILE_BUILD_MANIFEST.csv').open()))
           wave5a={'src/experiments/presets.ts','src/experiments/config.ts','src/analysis/windows.ts','src/analysis/quadrature.ts','src/analysis/timing.ts','src/analysis/metrics.ts','src/analysis/comparison.ts','src/evidence/csv.ts','src/evidence/schema.ts','src/evidence/package.ts','tests/unit/evidence.test.ts','tests/unit/experiments.test.ts','tests/unit/metrics.test.ts','research/reference_metrics.py','research/tests/test_metrics.py','src/qualification/scenarios.ts','src/qualification/classical.ts','src/qualification/report.ts','tests/integration/classical.test.ts'}
           assert wave5a <= {x['path'] for x in manifest if int(x['wave'])==5}
-          wave6a={'research/dataset.py','src/ai/features.ts','research/tests/test_learning.py','tests/unit/ai.test.ts','research/train_model.py'}
+          wave6a={'research/dataset.py','src/ai/features.ts','research/tests/test_learning.py','tests/unit/ai.test.ts','research/train_model.py','src/ai/artifact.ts','src/ai/inference.ts','src/ai/gainResolver.ts'}
           assert wave6a <= {x['path'] for x in manifest if int(x['wave'])==6}
           expected={x['path'] for x in manifest if int(x['wave'])<=4} | wave5a | wave6a
           actual=set(subprocess.check_output(['git','ls-files','-z']).decode().strip('\x00').split('\x00'))
           missing=expected-actual
           assert not actual-expected, sorted(actual-expected)
           assert not missing,sorted(missing)
-          pathlib.Path('evidence/wave4/scope.json').write_text(json.dumps({'candidateOnly':True,'scope':'Wave 4 + Wave 5 + explicit Wave 6A–6B paths','gates':'OPEN','missing':sorted(missing),'tracked':len(actual)}))
+          pathlib.Path('evidence/wave4/scope.json').write_text(json.dumps({'candidateOnly':True,'scope':'Wave 4 + Wave 5 + explicit Wave 6A–6C paths','gates':'OPEN','missing':sorted(missing),'tracked':len(actual)}))
           PY
       - name: Locked JavaScript installation
         id: jsinstall
