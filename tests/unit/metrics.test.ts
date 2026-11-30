@@ -123,12 +123,13 @@ describe('Certified sustained closed-band entry',()=>{
   expect(result).toMatchObject({status:'SETTLED',valueS:0});
  });
  it('exact root dwell equality passes, shortened observation fails',()=>{
-  const s=linear(0,1,[2*alpha,0],[0,0]);
+  const s=linear(0,1,[alpha+1/128,0],[alpha-1/128,0]);
+  expect(get(denseFromSegment(s)).theta).toEqual([alpha+1/128,-1/64,0,0]);
   expect(analyzeTimingSegments([s],makeWindow('INITIAL',0,1))).toMatchObject({status:'SETTLED',valueS:.5});
   expect(analyzeTimingSegments([s],makeWindow('INITIAL',0,.999999))).toMatchObject({status:'NOT_SETTLED',valueS:null});
  });
  it('post time relative to pulse end',()=>{
-  const s=linear(2.75,3.75,[2*alpha,0],[0,0]);
+  const s=linear(2.75,3.75,[alpha+1/128,0],[alpha-1/128,0]);
   expect(analyzeTimingSegments([s],makeWindow('POST',2.75,3.75))).toMatchObject({status:'RECOVERED',valueS:.5});
  });
  it('earlier dwell cannot survive a later exit',()=>{
@@ -136,7 +137,8 @@ describe('Certified sustained closed-band entry',()=>{
   expect(analyzeTimingSegments([a,b],makeWindow('INITIAL',0,1))).toMatchObject({status:'NOT_SETTLED',valueS:null});
  });
  it('simultaneous angle/rate crossing requires proven common root',()=>{
-  const s=linear(0,1,[2*alpha,2*beta],[0,0]),d=get(denseFromSegment(s)),o=get(acceptedOverlap(s,makeWindow('O',0,1)))!;
+  const s=linear(0,1,[alpha+1/128,beta+1/32],[alpha-1/128,beta-1/32]),d=get(denseFromSegment(s)),o=get(acceptedOverlap(s,makeWindow('O',0,1)))!;
+  expect(d.theta).toEqual([alpha+1/128,-1/64,0,0]);expect(d.omega).toEqual([beta+1/32,-1/16,0,0]);
   const p=get(bandPartition(d,o));expect(p.cuts).toHaveLength(3);expect(p.insideDurationS).toBe(.5);
  });
  it('exact common irrational root and distinct nearby root are distinguished',()=>{

@@ -55,11 +55,11 @@ export function bandPartition(d:DenseTrial,o:Overlap,cancelled:()=>boolean=()=>f
     // Stored endpoint and one-sided polynomial sign must agree for every inequality.
     for(const [j,c] of constraints.entries()){
      const component=j<2?x[0]:x[1],actual=(component<c.level?-1:component>c.level?1:0)*c.direction;
-     const polynomial=exactPolynomialSign(c.c,c.level,cut.q)*c.direction;
+     const polynomial=(intervalSign(c.c,c.level,cut.q,cut.q)??exactPolynomialSign(c.c,c.level,cut.q))*c.direction;
      if((actual<=0)!==(polynomial<=0))return fail('Stored boundary and polynomial band membership disagree');
     }
    }else{
-    for(const [j,c] of constraints.entries()){
+    for(const [j] of constraints.entries()){
      if(equal.has(j)||item.owners.has(j))continue;
      // No other root overlaps this certificate, so sign is constant across its enclosure.
      const q=cut.lo+(cut.hi-cut.lo)/2;
