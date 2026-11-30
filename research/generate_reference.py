@@ -79,7 +79,7 @@ def high_gain_refinement():
 if __name__=='__main__':
     parser=argparse.ArgumentParser();parser.add_argument('--full',action='store_true');parser.add_argument('--period',type=int,choices=PERIODS);parser.add_argument('--dense-smoke',action='store_true');parser.add_argument('--high-gain-refinement',action='store_true');parser.add_argument('--output',type=Path,required=True);args=parser.parse_args()
     if args.high_gain_refinement:
-        result=high_gain_refinement();args.output.parent.mkdir(parents=True,exist_ok=True);args.output.write_text(json.dumps(result,allow_nan=False,separators=(',',':'))+'\\n')
+        result=high_gain_refinement();args.output.parent.mkdir(parents=True,exist_ok=True);args.output.write_text(json.dumps(result,allow_nan=False,separators=(',',':'))+'\n')
         raise SystemExit(0 if result["passAll"] else 2)
     result=generate(args.full,args.period,args.dense_smoke);args.output.parent.mkdir(parents=True,exist_ok=True);args.output.write_text(json.dumps(result,allow_nan=False,separators=(',',':'))+'\n')
     if any(c['result'] is None for c in result['cases']):raise SystemExit(2)
