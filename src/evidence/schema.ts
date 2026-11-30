@@ -1,5 +1,5 @@
 /** BL07 §14: evidence metadata, trusted compatible-preflight port and scientific validation. */
-import type {ExperimentResult,ExperimentConfig,LaneResult,LaneId,ResolvedExperiment,PreflightReport,TraceStore,TraceCounts,RunHeader,Terminal,Marker,EventInvestigation,ComparisonView,MetricValue,TimingOutcome,Result} from '../core/contracts.js';
+import type {ExperimentResult,ExperimentConfig,LaneResult,LaneId,ResolvedExperiment,PreflightReport,TraceStore,TraceCounts,RunHeader,Terminal,Marker,EventInvestigation,ComparisonView,MetricValue,Result} from '../core/contracts.js';
 import {METRIC_REGISTRY} from '../core/contracts.js';
 import {canonicalBytes} from '../core/canonical.js';
 import {parseStrictJson,EVIDENCE_JSON_LIMITS} from '../core/strictJson.js';
