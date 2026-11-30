@@ -125,7 +125,7 @@ export function exactPolynomialSign(c:readonly number[],level:number,q:number,de
  return sign(b.eval(b.integerize(b.trim(p)),b.from(q)));
 }
 // Proof handles are local to this module, never serialized with public root records.
-type Proof={b:Exact;p:Poly;ip:IntPoly;i:Interval};
+type Proof={b:Exact;p:Poly;ip:IntPoly;sturm:IntPoly[];i:Interval;lo:number;hi:number;coeff:readonly number[];dt:number;timeTolerance:number;residualTolerance:number};
 const proofs=new WeakMap<RootEnclosure,Proof>();
 /** Compare a certified root's exact affine time to an exact binary64 end minus dwell.
  * -1 means root strictly earlier, 0 equality, 1 later, null unresolved.
@@ -133,27 +133,104 @@ const proofs=new WeakMap<RootEnclosure,Proof>();
 export function compareRootToDwell(root:RootEnclosure,t0:number,dt:number,end:number,dwell:number):number|null{
  const h=proofs.get(root);if(!h)return null;
  try{
-  const {b,i,ip}=h,q=b.over(b.minus(b.minus(b.from(end),b.from(dwell)),b.from(t0)),b.from(dt));
+  const {b,i,ip,sturm}=h,q=b.over(b.minus(b.minus(b.from(end),b.from(dwell)),b.from(t0)),b.from(dt));
   if(b.cmp(i.r,q)<0)return -1;if(b.cmp(i.l,q)>0)return 1;
   if(b.eval(ip,q)===0n)return 0;
-  return null;
+  return b.count(sturm,i.l,q)===1?-1:1;
  }catch{return null;}
 }
 export function compareStoredToDwell(start:number,end:number,dwell:number):number|null{
  try{const b=new Exact(()=>false);return b.cmp(b.from(start),b.minus(b.from(end),b.from(dwell)));}catch{return null;}
 }
+function commonProof(b:Exact,x:Proof,y:Proof):boolean{
+ const l=b.cmp(x.i.l,y.i.l)>=0?x.i.l:y.i.l,r=b.cmp(x.i.r,y.i.r)<=0?x.i.r:y.i.r;
+ if(b.cmp(l,r)>0)return false;
+ let p=x.p,q=y.p;while(q.length){const rem=b.divide(p,q).rem;p=q;q=b.normalize(rem);}
+ if(p.length<2)return false;
+ const ip=b.integerize(p);
+ return b.eval(ip,l)===0n||b.eval(ip,r)===0n||b.count(b.sturm(p),l,r)===1;
+}
 /** Establish equality only by a common exact root in the intersection of unique enclosures. */
 export function sameCertifiedRoot(a:RootEnclosure,d:RootEnclosure):boolean{
  if(a===d)return true;
  const x=proofs.get(a),y=proofs.get(d);if(!x||!y)return false;
- try{
-  const b=x.b,l=b.cmp(x.i.l,y.i.l)>=0?x.i.l:y.i.l,r=b.cmp(x.i.r,y.i.r)<=0?x.i.r:y.i.r;
-  if(b.cmp(l,r)>0)return false;
-  let p=x.p,q=y.p;while(q.length){const rem=b.divide(p,q).rem;p=q;q=b.normalize(rem);}
-  if(p.length<2)return false;
-  const ip=b.integerize(p);
-  return b.eval(ip,l)===0n||b.eval(ip,r)===0n||b.count(b.sturm(p),l,r)===1;
- }catch{return false;}
+ try{return commonProof(x.b,x,y);}catch{return false;}
+}
+export type RootGroup=Readonly<{root:RootEnclosure;owners:readonly number[]}>;
+/** One shared, separately bounded exact session for a single segment/window partition.
+ * Refines existing certificates, counts cross-polynomial work and never restarts isolation.
+ */
+export class RootPartitionProof{
+ private readonly b:Exact;
+ private comparisons=0;
+ private readonly signCache=new Map<string,IntPoly>();
+ constructor(private readonly cancelled:()=>boolean=()=>false){this.b=new Exact(cancelled);}
+ private handle(r:RootEnclosure):Proof{const h=proofs.get(r);if(!h)throw Error('Missing retained root certificate');return h;}
+ private refine(r:RootEnclosure):RootEnclosure|null{
+  const h=this.handle(r),{i,ip,sturm}=h,b=this.b;
+  if(r.exact||b.cmp(i.l,i.r)===0)return null;
+  if(i.refinements>=80)throw Error('Shared root refinement budget exhausted');
+  b.work();i.refinements++;
+  const m=b.mid(i.l,i.r);
+  if(b.eval(ip,m)===0n)i.l=i.r=m;
+  else{
+   const left=b.count(sturm,i.l,m),right=b.count(sturm,m,i.r);
+   if(left+right!==1)throw Error('Cross-polynomial root count mismatch');
+   if(left)i.r=m;else i.l=m;
+  }
+  let loQ=Math.max(h.lo,b.outward(i.l,false)),hiQ=Math.min(h.hi,b.outward(i.r,true));
+  const representativeQ=b.nearest(b.mid(i.l,i.r)),q=b.from(representativeQ);
+  const exact=b.cmp(q,i.l)>=0&&b.cmp(q,i.r)<=0&&b.eval(ip,q)===0n;
+  if(exact)loQ=hiQ=representativeQ;
+  let residual=0;for(let j=h.coeff.length-1;j>=0;j--)residual=residual*representativeQ+h.coeff[j]!;
+  if(representativeQ<loQ||representativeQ>hiQ||(hiQ-loQ)*h.dt>h.timeTolerance||!Number.isFinite(residual)||Math.abs(residual)>h.residualTolerance)throw Error('Refined root misses original tolerances');
+  const result=Object.freeze({loQ,hiQ,representativeQ,exact});proofs.set(result,h);return result;
+ }
+ private compare(a:RootEnclosure,d:RootEnclosure):{a:RootEnclosure;d:RootEnclosure;order:-1|0|1}{
+  if(++this.comparisons>66)throw Error('Root pair comparison budget exhausted');
+  if(this.cancelled())throw Error('Root partition cancelled');
+  if(a.hiQ<d.loQ)return {a,d,order:-1};
+  if(d.hiQ<a.loQ)return {a,d,order:1};
+  if(a===d||commonProof(this.b,this.handle(a),this.handle(d)))return {a,d,order:0};
+  for(;;){
+   const ar=this.refine(a),dr=this.refine(d);a=ar??a;d=dr??d;
+   if(a.hiQ<d.loQ)return {a,d,order:-1};
+   if(d.hiQ<a.loQ)return {a,d,order:1};
+   if(!ar&&!dr)throw Error('Distinct roots have inseparable outward enclosures');
+  }
+ }
+ order(input:readonly RootGroup[],lo:number,hi:number):readonly RootGroup[]{
+  if(input.length>12)throw Error('Band root count exceeds degree ceiling');
+  const out:RootGroup[]=[];
+  for(const entry of input){
+   let root=entry.root;
+   while(root.loQ<=lo||root.hiQ>=hi){
+    const refined=this.refine(root);if(!refined)throw Error('Interior root inseparable from accepted boundary');root=refined;
+   }
+   let placed=false;
+   for(let j=out.length-1;j>=0;j--){
+    const prior=out[j]!,pair=this.compare(prior.root,root);root=pair.d;
+    out[j]={root:pair.a,owners:prior.owners};
+    if(pair.order===0){out[j]={root:pair.a,owners:Object.freeze([...new Set([...prior.owners,...entry.owners])])};placed=true;break;}
+    if(pair.order<0){out.splice(j+1,0,{root,owners:entry.owners});placed=true;break;}
+   }
+   if(!placed)out.unshift({root,owners:entry.owners});
+  }
+  for(let j=1;j<out.length;j++)if(out[j-1]!.root.hiQ>=out[j]!.root.loQ)throw Error('Final root ordering not strictly separated');
+  return Object.freeze(out.map(x=>Object.freeze(x)));
+ }
+ sign(c:readonly number[],level:number,lo:number,hi=lo):number{
+  if(this.cancelled())throw Error('Root partition cancelled');
+  const fast=intervalSign(c,level,lo,hi);if(fast!==null)return fast;
+  const b=this.b,key=JSON.stringify([c,level]);let p=this.signCache.get(key);
+  if(!p){
+   if(this.signCache.size>=4)throw Error('Partition constraint capacity exceeded');
+   const poly=c.map(x=>b.from(x));poly[0]=b.minus(poly[0]??ZERO,b.from(level));p=b.integerize(b.trim(poly));this.signCache.set(key,p);
+  }
+  const l=b.from(lo),r=b.from(hi);
+  if(b.cmp(l,r)>0)throw Error('Invalid sign domain');
+  return sign(b.eval(p,b.mid(l,r)));
+ }
 }
 export function realRoots(c:readonly number[],options:RootOptions={}):Result<RootSet>{
  const {lo=0,hi=1,level=0,trialDtS=1,timeToleranceS=1e-10,residualTolerance=1e-9,derivative=false,cancelled=()=>false}=options;
@@ -216,7 +293,8 @@ export function realRoots(c:readonly number[],options:RootOptions={}):Result<Roo
   out[j-1]=publish(certs[j-1]!);out[j]=publish(certs[j]!);
   if(!good(out[j-1]!)||!good(out[j]!))throw Error('Root refinement failed published tolerance');
  }
- for(let j=0;j<out.length;j++)proofs.set(out[j]!,{b,p,ip,i:certs[j]!});
+ const shifted=derivative?c.slice(1).map((v,j)=>v*(j+1)):[...c];if(!derivative)shifted[0]=shifted[0]!-level;
+ for(let j=0;j<out.length;j++)proofs.set(out[j]!,{b,p,ip,sturm,i:certs[j]!,lo,hi,coeff:shifted,dt:trialDtS,timeTolerance:timeToleranceS,residualTolerance});
  return out.length?{ok:true,value:Object.freeze({kind:'FINITE',roots:Object.freeze(out)})}:empty('NONE');
  }catch(e){return fault(e instanceof Cancelled?'CANCELLED':'ANALYSIS_UNAVAILABLE',e instanceof Error?e.message:'Exact root proof failed');}
 }

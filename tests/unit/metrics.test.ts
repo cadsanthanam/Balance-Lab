@@ -79,7 +79,7 @@ import {computeWindow} from '../../src/analysis/metrics.js';
 import {analyzeTimingSegments,bandPartition} from '../../src/analysis/timing.js';
 import {ANGLE_BAND_RAD,RATE_BAND_RAD_S} from '../../src/analysis/windows.js';
 import {denseFromSegment,evaluateDense} from '../../src/runtime/dense.js';
-import {realRoots,sameCertifiedRoot,compareRootToDwell} from '../../src/runtime/roots.js';
+import {realRoots,sameCertifiedRoot,compareRootToDwell,RootPartitionProof} from '../../src/runtime/roots.js';
 
 function linear(t0S:number,t1S:number,a:State,b:State):Segment{
  const dt=t1S-t0S,rate:State=[(b[0]-a[0])/dt,(b[1]-a[1])/dt];
@@ -145,5 +145,24 @@ describe('Certified sustained closed-band entry',()=>{
   const a=get(realRoots([-.5,0,1])).roots[0]!,b=get(realRoots([-1,0,2])).roots[0]!,c=get(realRoots([-.500000000001,0,1])).roots[0]!;
   expect(sameCertifiedRoot(a,b)).toBe(true);expect(sameCertifiedRoot(a,c)).toBe(false);
   const q=get(realRoots([-.5,1])).roots[0]!;expect(compareRootToDwell(q,0,1,1,.5)).toBe(0);
+ });
+});
+
+describe('Retained certificate partition budgets',()=>{
+ it('separates two distinct initially overlapping cubic-root enclosures',()=>{
+  const a=get(realRoots([-.5,0,1],{timeToleranceS:1e-5,residualTolerance:1e-4})).roots[0]!;
+  const b=get(realRoots([-.500000001,0,1],{timeToleranceS:1e-5,residualTolerance:1e-4})).roots[0]!;
+  expect(a.hiQ).toBeGreaterThanOrEqual(b.loQ);
+  const p=new RootPartitionProof().order([{root:b,owners:[1]},{root:a,owners:[0]}],0,1);
+  expect(p.map(x=>x.owners)).toEqual([[0],[1]]);expect(p[0]!.root.hiQ).toBeLessThan(p[1]!.root.loQ);
+ });
+ it('rejects distinct rational roots with touching outward enclosures',()=>{
+  const a=get(realRoots([-1,3])).roots[0]!,b=get(realRoots([-1,nextUp(3)])).roots[0]!;
+  expect(()=>new RootPartitionProof().order([{root:a,owners:[0]},{root:b,owners:[1]}],0,1)).toThrow();
+ });
+ it('compares cutoff inside an approximate enclosure using exact root count',()=>{
+  const a=get(realRoots([-.5,0,1],{timeToleranceS:1e-5,residualTolerance:1e-4})).roots[0]!;
+  expect(compareRootToDwell(a,0,1,.7071068+.5,.5)).toBe(-1);
+  expect(compareRootToDwell(a,0,1,.7071067+.5,.5)).toBe(1);
  });
 });

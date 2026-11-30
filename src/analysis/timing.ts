@@ -2,7 +2,7 @@
 import type {Result,RootEnclosure,Segment,State,TimingOutcome,Window} from '../core/contracts.js';
 import type {DenseTrial,Cubic} from '../runtime/dense.js';
 import {denseFromSegment,evaluateDense} from '../runtime/dense.js';
-import {realRoots,exactPolynomialSign,intervalSign,sameCertifiedRoot,compareRootToDwell,compareStoredToDwell,nextDown,nextUp} from '../runtime/roots.js';
+import {realRoots,RootPartitionProof,compareRootToDwell,compareStoredToDwell,nextDown,nextUp} from '../runtime/roots.js';
 import {ANGLE_BAND_RAD,RATE_BAND_RAD_S,DWELL_S} from './windows.js';
 import {acceptedOverlap,NeumaierSum} from './quadrature.js';
 import type {Overlap} from './quadrature.js';
@@ -20,7 +20,7 @@ export function bandPartition(d:DenseTrial,o:Overlap,cancelled:()=>boolean=()=>f
   const constraints:Constraint[]=[{c:d.theta,level:ANGLE_BAND_RAD,direction:1},{c:d.theta,level:-ANGLE_BAND_RAD,direction:-1},{c:d.omega,level:RATE_BAND_RAD_S,direction:1},{c:d.omega,level:-RATE_BAND_RAD_S,direction:-1}];
   const start:Cut={q:o.qL,lo:o.qL,hi:o.qL,root:null,boundaryS:o.leftS},end:Cut={q:o.qR,lo:o.qR,hi:o.qR,root:null,boundaryS:o.rightS};
   const cuts:{cut:Cut;owners:Set<number>}[]=[{cut:start,owners:new Set()},{cut:end,owners:new Set()}];
-  const equal=new Set<number>();const tol=Math.min(1e-9,nextDown(nextDown(d.trialDtS)*nextDown(o.qR-o.qL)*2**-35));
+  const equal=new Set<number>(),proof=new RootPartitionProof(cancelled);const tol=Math.min(1e-9,nextDown(nextDown(d.trialDtS)*nextDown(o.qR-o.qL)*2**-35));
   if(!(tol>0))return fail('Band uncertainty allocation unrepresentable');
   for(const [j,c] of constraints.entries()){
    const r=get(realRoots(c.c,{lo:o.qL,hi:o.qR,level:c.level,trialDtS:d.trialDtS,timeToleranceS:tol,residualTolerance:rootTolerance(c.c,c.level),cancelled}));
@@ -30,21 +30,12 @@ export function bandPartition(d:DenseTrial,o:Overlap,cancelled:()=>boolean=()=>f
     cuts.push({cut:{q:root.representativeQ,lo:root.loQ,hi:root.hiQ,root,boundaryS:null},owners:new Set([j])});
    }
   }
-  cuts.sort((a,b)=>a.cut.lo-b.cut.lo||a.cut.hi-b.cut.hi);
-  const merged:typeof cuts=[];
-  for(const item of cuts){
-   const prior=merged[merged.length-1];
-   if(prior&&prior.cut.hi>=item.cut.lo){
-    if(!prior.cut.root||!item.cut.root||!sameCertifiedRoot(prior.cut.root,item.cut.root))return fail('Overlapping roots or physical boundary not proven identical');
-    for(const j of item.owners)prior.owners.add(j);
-    // Keep union bounds; common-root identity is established independently.
-    prior.cut={...prior.cut,lo:Math.min(prior.cut.lo,item.cut.lo),hi:Math.max(prior.cut.hi,item.cut.hi)};
-   }else merged.push(item);
-  }
+  const ordered=proof.order(cuts.slice(2).map(x=>({root:x.cut.root!,owners:[...x.owners]})),o.qL,o.qR);
+  const merged=[cuts[0]!,...ordered.map(({root,owners})=>({cut:{q:root.representativeQ,lo:root.loQ,hi:root.hiQ,root,boundaryS:null},owners:new Set(owners)})),cuts[1]!];
   const points:boolean[]=[],cells:BandCell[]=[];const duration=new NeumaierSum();let uncertainty=0;
-  const satisfied=(j:number,q:number):boolean=>{
+  const satisfied=(j:number,lo:number,hi=lo):boolean=>{
    if(equal.has(j))return true;const c=constraints[j]!;
-   const v=intervalSign(c.c,c.level,q,q)??exactPolynomialSign(c.c,c.level,q);
+   const v=proof.sign(c.c,c.level,lo,hi);
    return v*c.direction<=0;
   };
   for(const item of merged){
@@ -55,15 +46,14 @@ export function bandPartition(d:DenseTrial,o:Overlap,cancelled:()=>boolean=()=>f
     // Stored endpoint and one-sided polynomial sign must agree for every inequality.
     for(const [j,c] of constraints.entries()){
      const component=j<2?x[0]:x[1],actual=(component<c.level?-1:component>c.level?1:0)*c.direction;
-     const polynomial=(intervalSign(c.c,c.level,cut.q,cut.q)??exactPolynomialSign(c.c,c.level,cut.q))*c.direction;
+     const polynomial=proof.sign(c.c,c.level,cut.q)*c.direction;
      if((actual<=0)!==(polynomial<=0))return fail('Stored boundary and polynomial band membership disagree');
     }
    }else{
     for(const [j] of constraints.entries()){
      if(equal.has(j)||item.owners.has(j))continue;
      // No other root overlaps this certificate, so sign is constant across its enclosure.
-     const q=cut.lo+(cut.hi-cut.lo)/2;
-     if(!satisfied(j,q))inside=false;
+     if(!satisfied(j,cut.lo,cut.hi))inside=false;
     }
     uncertainty=nextUp(uncertainty+nextUp(d.trialDtS*nextUp(cut.hi-cut.lo)));
    }
@@ -71,9 +61,8 @@ export function bandPartition(d:DenseTrial,o:Overlap,cancelled:()=>boolean=()=>f
   }
   for(let j=1;j<merged.length;j++){
    const left=merged[j-1]!.cut,right=merged[j]!.cut;
-   const q=left.hi+(right.lo-left.hi)/2;
-   if(!(q>left.hi&&q<right.lo))return fail('No representable certified open cell midpoint');
-   const inside=constraints.every((_,k)=>satisfied(k,q));
+   if(!(left.hi<right.lo))return fail('Unseparated certified open cell');
+   const inside=constraints.every((_,k)=>satisfied(k,left.hi,right.lo));
    if(inside)duration.add(d.trialDtS*(right.q-left.q));
    cells.push(Object.freeze({left,right,inside}));
   }
@@ -86,7 +75,7 @@ export class BandAccumulator{
  private previousRight:number|null=null;private previousInside:boolean|null=null;
  add(p:BandPartition,s:Segment,o:Overlap):void{
   if(this.previousRight!==null&&(this.previousRight!==o.leftS||this.previousInside!==p.points[0]))throw Error('Band partition boundary discontinuity');
-  this.total.add(p.insideDurationS);this.uncertainty=nextUp(this.uncertainty+p.uncertaintyS);
+  this.total.add(p.insideDurationS);this.uncertainty=nextUp(nextUp(this.uncertainty+p.uncertaintyS)+nextUp(64*Number.EPSILON*o.durationS));
   const start=(cut:Cut)=>({cut,t0S:s.t0S,trialDtS:s.trialDtS});
   if(!p.points[0])this.suffix=null;else if(!this.suffix)this.suffix=start(p.cuts[0]!);
   for(const [i,cell] of p.cells.entries()){
