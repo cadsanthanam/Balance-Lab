@@ -55,6 +55,35 @@ describe('Restricted ZIP32 and bounded DEFLATE',()=>{
   for(const f of mutations){const a=b.slice();f(a);await expect(unpackZip(a,h)).rejects.toThrow();}
   const trailing=new Uint8Array(b.length+1);trailing.set(b);await expect(unpackZip(trailing,h)).rejects.toThrow();
  });
+ it('valid signed data descriptor accepted, unsigned or inconsistent descriptor rejected',async()=>{
+  const raw=enc.encode('abcdef'.repeat(100)),base=await packZip(new Map([['README.txt',raw]]),h),a=new DataView(base.buffer);
+  const oldEnd=base.length-22,cd=a.getUint32(oldEnd+16,true),crc=a.getUint32(14,true),compressed=a.getUint32(18,true),size=a.getUint32(22,true);
+  const b=new Uint8Array(base.length+16),v=new DataView(b.buffer);b.set(base.subarray(0,cd));b.set(base.subarray(cd),cd+16);
+  v.setUint16(6,8,true);v.setUint32(14,0,true);v.setUint32(18,0,true);v.setUint32(22,0,true);
+  v.setUint32(cd,0x08074b50,true);v.setUint32(cd+4,crc,true);v.setUint32(cd+8,compressed,true);v.setUint32(cd+12,size,true);
+  v.setUint16(cd+16+8,8,true);v.setUint32(oldEnd+16+16,cd+16,true);
+  expect((await unpackZip(b,h)).get('README.txt')).toEqual(raw);
+  for(const offset of [cd,cd+4,cd+8,cd+12]){const copy=b.slice();copy[offset]=copy[offset]!^1;await expect(unpackZip(copy,h)).rejects.toThrow();}
+ });
+ it('rejects duplicate paths and symlink attributes before inflation',async()=>{
+  const names=['lanes/lane-1/states.csv','lanes/lane-2/states.csv'],base=await packZip(new Map(names.map(n=>[n,enc.encode('abc')])),h);
+  const d=new DataView(base.buffer),cd=d.getUint32(base.length-6,true),n=d.getUint16(cd+28,true),second=cd+46+n,local=d.getUint32(second+42,true);
+  const duplicate=base.slice();duplicate.set(enc.encode(names[0]!),second+46);duplicate.set(enc.encode(names[0]!),local+30);
+  await expect(unpackZip(duplicate,h)).rejects.toThrow('duplicate');
+  const symlink=base.slice();new DataView(symlink.buffer).setUint32(cd+38,0xa0000000,true);
+  await expect(unpackZip(symlink,h)).rejects.toThrow('special file');
+ });
+ it('rejects inconsistent local sizes, orphan records and extra fields',async()=>{
+  const base=await packZip(new Map([['README.txt',enc.encode('abc')]]),h);
+  for(const offset of [18,22,28]){const a=base.slice();a[offset]=a[offset]!^1;await expect(unpackZip(a,h)).rejects.toThrow();}
+  const v=new DataView(base.buffer),cd=v.getUint32(base.length-6,true),b=new Uint8Array(base.length+1);b.set(base.subarray(0,cd));b.set(base.subarray(cd),cd+1);new DataView(b.buffer).setUint32(b.length-6,cd+1,true);await expect(unpackZip(b,h)).rejects.toThrow('Orphan');
+ });
+ it('raw decoder matches independent fflate streams across bounded deterministic data',async()=>{
+  for(const len of [0,1,17,257,4096,65537]){
+   const raw=Uint8Array.from({length:len},(_,i)=>((i*17)^(i>>>3)^(i*i>>>11))&255);
+   for(const level of [0,1,6,9] as const)expect(await inflateBounded(deflateSync(raw,{level}),raw.length,h)).toEqual(raw);
+  }
+ });
  it('rejects oversized declared member before extraction',async()=>{
   const b=await packZip(new Map([['README.txt',payload]]),h),v=new DataView(b.buffer),c=v.getUint32(b.length-6,true);
   v.setUint32(c+24,33*1024*1024,true);await expect(unpackZip(b,h)).rejects.toThrow();
@@ -104,7 +133,7 @@ describe('Full evidence transaction and semantic attacks',()=>{
  });
  it('changed metric with recomputed hash does not pass semantic verification',async()=>{
   const b=await altered('lanes/lane-1/metrics.json',raw=>{const m=structuredClone(decodeJson(raw)) as {metrics:{id:string;value:number|null}[]};const row=m.metrics.find(x=>x.id==='ise'&&x.value!==null)!;row.value=row.value!+1;return json(m);});
-  expect((await importEvidence(b,f.ctx,h)).ok).toBe(false);
+  expect(await importEvidence(b,f.ctx,h)).toMatchObject({ok:false,code:'INVALID_EVIDENCE',detail:expect.stringContaining('Metric recomputation mismatch')});
  },60000);
  it('changed accepted state with recomputed hash is rejected',async()=>{
   const b=await altered('lanes/lane-1/states.csv',raw=>{const rows=dec.decode(raw).split('\r\n');rows[1]='0,0,0';return enc.encode(rows.join('\r\n'));});
@@ -116,6 +145,12 @@ describe('Full evidence transaction and semantic attacks',()=>{
  it('summary cannot diverge from original numerical evidence',async()=>{
   const b=await altered('summary.csv',raw=>enc.encode(dec.decode(raw).replace(CSV_HEADERS.summary.join(','),'bad_header')));expect((await importEvidence(b,f.ctx,h)).ok).toBe(false);
  },60000);
+ it('rejects false completion or null subset shape even with canonical manifest',async()=>{
+  const files=await unpackZip(bytes,h),m=decodeJson(files.get('manifest.json')!) as Manifest;
+  for(const changed of [{...m,analysisStatus:'COMPLETE',analysisDiagnostic:null},{...m,view:0}]){
+   files.set('manifest.json',json(changed));const b=await packZip(files,h);expect((await importEvidence(b,f.ctx,h)).ok).toBe(false);
+  }
+ });
  it('cancelled import or export publishes no successful transaction',async()=>{
   expect(await importEvidence(bytes,f.ctx,{cancelled:()=>true})).toMatchObject({ok:false,code:'CANCELLED'});
   expect(await exportEvidence(f.result,f.ctx,null,{cancelled:()=>true})).toMatchObject({ok:false,code:'CANCELLED'});

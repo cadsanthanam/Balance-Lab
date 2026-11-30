@@ -54,8 +54,9 @@ function dynamic(r:Reader):[Huffman,Huffman]{
 /** Exact stream consumption, no unbounded inflate allocation and no trailing compressed bytes. */
 export async function inflateBounded(input:Uint8Array,declared:number,h:CsvHooks={}):Promise<Uint8Array>{
  capacity(Number.isSafeInteger(declared)&&declared>=0&&declared<=MEMBER_LIMIT,'Inflated member limit');cancel(h);
- const out=new Uint8Array(declared),r=new Reader(input);let pos=0,work=0,final=0;
+ const out=new Uint8Array(declared),r=new Reader(input);let pos=0,work=0,blocks=0,final=0;
  do{
+  if(++blocks%256===0)await checkpoint(h);
   work+=1;final=r.read(1);const kind=r.read(2);check(kind!==3,'Reserved DEFLATE block');
   if(kind===0){r.align();const n=r.read(16),inverse=r.read(16);check((n^inverse)===65535,'Stored DEFLATE length mismatch');capacity(pos+n<=declared,'Inflate exceeds declared bounded output');for(let i=0;i<n;i++)out[pos++]=r.read(8);work+=n;}
   else{
@@ -211,7 +212,11 @@ async function validateMembers(files:ReadonlyMap<string,Uint8Array>,ctx:Evidence
  }
  const physical=(l:LaneResult)=>l.executionStatus==='TERMINATED'&&(l.terminalReason==='HORIZON_REACHED'||l.terminalReason==='TILT_LIMIT');
  check(m.comparisonStatus===(m.resolvedExperiment===null?'REJECTED':lanes.every(physical)?'COMPLETE':'INCOMPLETE'),'Comparison status mismatch');
- if(m.comparisonStatus==='REJECTED')check(lanes.every(l=>l.executionStatus==='NOT_EXECUTED'&&l.trace===null),'Rejected request contains execution');
+ if(m.comparisonStatus==='REJECTED')check(lanes.every(l=>l.executionStatus==='NOT_EXECUTED'&&l.trace===null)&&m.analysisStatus==='NOT_APPLICABLE','Rejected request contains execution or analysis');
+ else{check(m.analysisStatus!=='NOT_APPLICABLE','Accepted experiment cannot have nonapplicable analysis');
+  if(m.analysisStatus==='COMPLETE')check(lanes.every(l=>l.analysisStatus==='COMPLETE'||l.analysisStatus==='NOT_APPLICABLE'),'Experiment analysis completion contradicts lane analyses');
+  if(m.analysisStatus==='NOT_RUN')check(lanes.every(l=>l.analysisStatus==='NOT_RUN'||l.analysisStatus==='NOT_APPLICABLE'),'Not-run analysis contains completed lane analysis');
+ }
  const selected=lanes.map(l=>l.trace);
  for(const l of lanes){cancel(h);if(l.trace){const fresh=await analyzeTrace(l.trace,selected,h);cancel(h);verifyMetrics(metricRecord(l),fresh);}}
  const result:ExperimentResult=freeze({requestId:m.requestId,requestHash:m.requestHash,reproductionHash:m.reproductionHash,config:m.config,resolvedExperiment:m.resolvedExperiment,lanes,comparisonStatus:m.comparisonStatus,diagnostics:m.diagnostics,engineBuildId:m.engineBuildId,analysisStatus:m.analysisStatus,analysisDiagnostic:m.analysisDiagnostic});
@@ -222,7 +227,7 @@ async function validateMembers(files:ReadonlyMap<string,Uint8Array>,ctx:Evidence
   const raw=decodeJson(files.get('subset.json')!);keys(raw,'subsetId reproductionHash laneIds commonWindow metricsByLane analysisStatus analysisDiagnostic');
   const old=raw as unknown as ComparisonView;check(same(m.view,{subsetId:old.subsetId,laneIds:old.laneIds,commonWindow:old.commonWindow}),'Subset manifest binding mismatch');
   const fresh=take(await deriveSubset(result,old.laneIds,h));check(old.subsetId===fresh.subsetId&&old.reproductionHash===fresh.reproductionHash&&same(old.commonWindow,fresh.commonWindow)&&same(old.laneIds,fresh.laneIds)&&old.metricsByLane.length===fresh.metricsByLane.length,'Subset identity mismatch');
-  check(old.analysisStatus===fresh.analysisStatus||old.analysisStatus==='INCOMPLETE','Subset analysis status mismatch');
+  check((old.analysisStatus===fresh.analysisStatus||old.analysisStatus==='INCOMPLETE')&&(old.analysisStatus==='INCOMPLETE'?typeof old.analysisDiagnostic==='string'&&old.analysisDiagnostic.length>0:old.analysisDiagnostic===null),'Subset analysis status mismatch');
   for(const [i,l] of old.metricsByLane.entries()){
    keys(l,'laneId metrics');const f=fresh.metricsByLane[i]!;check(l.laneId===f.laneId&&Array.isArray(l.metrics)&&l.metrics.length===21,'Subset lane mismatch');
    for(const [j,a] of l.metrics.entries()){const b=f.metrics[j]!;keys(a,'id unit value status windowId window diagnostic');check(a.id===b.id&&a.unit===b.unit&&a.windowId==='C'&&same(a.window,b.window)&&a.status===b.status&&(a.value===null?b.value===null:b.value!==null&&typeof a.value==='number'&&Math.abs(a.value-b.value)<=Math.max(1e-9,1e-8*Math.abs(b.value))),'Subset metric mismatch');}

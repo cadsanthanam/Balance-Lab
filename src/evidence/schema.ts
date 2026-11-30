@@ -54,7 +54,7 @@ export function parseManifest(v:unknown,ctx:EvidenceContext):Manifest{
  const config=take(validateExperimentConfig(m.config));check(same(config,m.config),'Config normalization mismatch');
  check(Array.isArray(m.lanes)&&m.lanes.length===config.lanes.length,'Incorrect lane count');
  for(const [i,l] of m.lanes.entries()){keys(l,'laneId hasTrace preflight stability');check(l.laneId===config.lanes[i]!.laneId&&typeof l.hasTrace==='boolean','Invalid lane declaration');}
- if(m.view){keys(m.view,'subsetId laneIds commonWindow');check(isSha256(m.view.subsetId)&&Array.isArray(m.view.laneIds)&&m.view.laneIds.length>=2&&m.view.laneIds.length<m.lanes.length,'Invalid subset declaration');}
+ if(m.view!==null){keys(m.view,'subsetId laneIds commonWindow');check(isSha256(m.view.subsetId)&&Array.isArray(m.view.laneIds)&&m.view.laneIds.length>=2&&m.view.laneIds.length<m.lanes.length,'Invalid subset declaration');}
  check(Array.isArray(m.members)&&m.members.length<=63,'Invalid manifest members');
  const paths=expectedPaths(m).filter(p=>p!=='manifest.json');
  check(paths.length===m.members.length,'Manifest member count mismatch');
