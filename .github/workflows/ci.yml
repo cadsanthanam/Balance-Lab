@@ -140,14 +140,14 @@ jobs:
           manifest=list(csv.DictReader(pathlib.Path('docs/BL_FILE_BUILD_MANIFEST.csv').open()))
           wave5a={'src/experiments/presets.ts','src/experiments/config.ts','src/analysis/windows.ts','src/analysis/quadrature.ts','src/analysis/timing.ts','src/analysis/metrics.ts','src/analysis/comparison.ts','src/evidence/csv.ts','src/evidence/schema.ts','src/evidence/package.ts','tests/unit/evidence.test.ts','tests/unit/experiments.test.ts','tests/unit/metrics.test.ts','research/reference_metrics.py','research/tests/test_metrics.py','src/qualification/scenarios.ts','src/qualification/classical.ts','src/qualification/report.ts','tests/integration/classical.test.ts'}
           assert wave5a <= {x['path'] for x in manifest if int(x['wave'])==5}
-          wave6a={'research/dataset.py','src/ai/features.ts','research/tests/test_learning.py','tests/unit/ai.test.ts'}
+          wave6a={'research/dataset.py','src/ai/features.ts','research/tests/test_learning.py','tests/unit/ai.test.ts','research/train_model.py'}
           assert wave6a <= {x['path'] for x in manifest if int(x['wave'])==6}
           expected={x['path'] for x in manifest if int(x['wave'])<=4} | wave5a | wave6a
           actual=set(subprocess.check_output(['git','ls-files','-z']).decode().strip('\x00').split('\x00'))
           missing=expected-actual
           assert not actual-expected, sorted(actual-expected)
           assert not missing,sorted(missing)
-          pathlib.Path('evidence/wave4/scope.json').write_text(json.dumps({'candidateOnly':True,'scope':'Wave 4 + Wave 5 + explicit Wave 6A paths','gates':'OPEN','missing':sorted(missing),'tracked':len(actual)}))
+          pathlib.Path('evidence/wave4/scope.json').write_text(json.dumps({'candidateOnly':True,'scope':'Wave 4 + Wave 5 + explicit Wave 6A–6B paths','gates':'OPEN','missing':sorted(missing),'tracked':len(actual)}))
           PY
       - name: Locked JavaScript installation
         id: jsinstall
@@ -248,6 +248,44 @@ jobs:
           console.log(JSON.stringify(summary));if(failures.length)process.exitCode=2;
           JS
           node .qualification-build/dataset-parity.mjs | tee evidence/wave4/dataset-parity.txt
+      - name: Constructed training pipeline checks (no registered fit)
+        if: always() && steps.jsinstall.outcome == 'success'
+        env:
+          OMP_NUM_THREADS: '1'
+          OPENBLAS_NUM_THREADS: '1'
+          MKL_NUM_THREADS: '1'
+          BLIS_NUM_THREADS: '1'
+          VECLIB_MAXIMUM_THREADS: '1'
+        run: |
+          set -euo pipefail
+          mkdir -p evidence/wave4/training-development
+          set +e
+          PYTHONPATH=research .venv/bin/python research/train_model.py --stage train-validation --output evidence/wave4/training-development/forbidden --dataset evidence/wave4/dataset-development > evidence/wave4/training-development/denied.txt 2>&1
+          denied=$?
+          set -e
+          test "$denied" != 0
+          grep -q 'full G0 adoption and candidate registration absent' evidence/wave4/training-development/denied.txt
+          test ! -e evidence/wave4/training-development/forbidden
+          PYTHONPATH=research .venv/bin/python research/train_model.py --stage development-check --output evidence/wave4/training-development/training-development.json | tee evidence/wave4/training-development/stdout.txt
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          import assert from 'node:assert/strict';
+          import {parseStrictJson,EVIDENCE_JSON_LIMITS} from './.qualification-build/src/core/strictJson.js';
+          import {canonicalBytes} from './.qualification-build/src/core/canonical.js';
+          const raw=fs.readFileSync('evidence/wave4/training-development/training-development.json');
+          const v=parseStrictJson(raw,EVIDENCE_JSON_LIMITS);assert(v.ok);
+          const c=canonicalBytes(v.value,EVIDENCE_JSON_LIMITS);assert(c.ok);
+          assert.deepEqual(Buffer.from(c.value),raw);
+          assert.equal(v.value.scope,'CONSTRUCTED_FIXTURES_ONLY');
+          assert.equal(v.value.registeredFit,false);
+          assert.equal(v.value.lockedTestStatus,'NOT_OPENED');
+          assert.equal(v.value.modelArtifactWritten,false);
+          assert.equal(v.value.regression.rank,2);
+          assert.equal(v.value.fixtureSerialization.parameterCount,371);
+          assert.equal(v.value.status,'PASS');
+          for(const f of ['models/ml-params.json','models/simple-regression.json','models/ml-manifest.json'])assert(!fs.existsSync(f));
+          console.log('Training fixture report independently verified; no model artifact generated');
+          JS
       - name: Generate independent symbolic metric fixture and compare TypeScript
         if: always() && steps.jsinstall.outcome == 'success'
         run: |
