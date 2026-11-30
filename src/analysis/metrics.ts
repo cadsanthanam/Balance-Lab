@@ -165,14 +165,15 @@ export async function analyzeCommonMetrics(trace:TraceStore,window:Window<'C'>,h
  }catch(e){return e instanceof Interrupted?{ok:false,code:'CANCELLED',detail:e.message,field:null}:fail(msg(e));}
 }
 export async function analyzeTrace(trace:TraceStore|null,selected:readonly (TraceStore|null)[],h:AnalysisHooks={}):Promise<LaneAnalysis>{
- const incomplete=(detail:string):LaneAnalysis=>Object.freeze({metrics:Object.freeze([]),initialSettling:null,recovery:null,analysisStatus:'INCOMPLETE',analysisDiagnostic:detail});
+ const metrics:MetricValue[]=[];let initialSettling:TimingOutcome|null=null,recovery:TimingOutcome|null=null;
+ const incomplete=(detail:string):LaneAnalysis=>Object.freeze({metrics:Object.freeze(metrics.slice()),initialSettling,recovery,analysisStatus:'INCOMPLETE',analysisDiagnostic:detail});
  if(!trace)return Object.freeze({metrics:Object.freeze([]),initialSettling:null,recovery:null,analysisStatus:'NOT_APPLICABLE',analysisDiagnostic:null});
  try{
   cancellation(h);get(sampleAt(trace,0));
   const commands:CommandInterval[]=[];for(let j=0;j<trace.counts.commandCount;j+=100)commands.push(...get(pageCommands(trace,j,100)).records);
   const segments=()=>({*[Symbol.iterator](){for(let j=0;j<trace.counts.segmentCount;j++)yield get(readSegment(trace,j));}});
   const input=():MetricInput=>({plant:trace.header.resolvedExperiment.plantDefinition,segments:segments(),commands,stateAt:t=>get(sampleAt(trace,t)).state});
-  const cache=new Map<string,WindowComputation>(),metrics:MetricValue[]=[];
+  const cache=new Map<string,WindowComputation>();
   const admittedSelection=selected.map(t=>t!==null&&sampleAt(t,0).ok?t:null);
   for(const d of numericWindows(trace,admittedSelection)){
    cancellation(h);if(d.status!=='VALID'||!d.window){metrics.push(...rows(d,null));continue;}
@@ -194,7 +195,7 @@ export async function analyzeTrace(trace:TraceStore|null,selected:readonly (Trac
     acc.add(get(bandPartition(get(denseFromSegment(s)),o,h.cancelled)),s,o);cursor=o.rightS;
    }return acc.timing(w);}catch(e){if(e instanceof Interrupted)throw e;return Object.freeze({status:'ANALYSIS_UNAVAILABLE',valueS:null,windowId:id,window:w,diagnostic:msg(e)});}
   }
-  const initialSettling=await timing('INITIAL'),recovery=await timing('POST');cancellation(h);
+  initialSettling=await timing('INITIAL');recovery=await timing('POST');cancellation(h);
   const bad=metrics.some(m=>m.status==='ANALYSIS_UNAVAILABLE')||initialSettling.status==='ANALYSIS_UNAVAILABLE'||recovery.status==='ANALYSIS_UNAVAILABLE';
   return Object.freeze({metrics:Object.freeze(metrics),initialSettling,recovery,analysisStatus:bad?'INCOMPLETE':'COMPLETE',analysisDiagnostic:bad?'One or more required numerical analyses unavailable':null});
  }catch(e){return incomplete(msg(e));}
