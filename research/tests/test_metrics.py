@@ -90,3 +90,14 @@ def test_generated_fixture_input_independent():
     assert len(list(fixture_cases()))==15
     assert rat(ALPHA)==sp.Rational(math.pi/180)
     assert rat(BETA)==sp.Rational(5*math.pi/180)
+
+def test_fast_physical_metric_oracle_agrees_with_symbolic():
+    from reference_metrics import fast_metrics
+    for c in fixture_cases():
+        if c["start"]==c["end"]:continue
+        p=Plant(c["mp"],c["height"]);ps=[piece_from_segment(s) for s in c["segments"]];cmds=[Command(**x) for x in c["commands"]]
+        a,b=c["start"],c["end"]
+        actual=fast_metrics(p,ps,cmds,a,b);expected=metrics(p,ps,cmds,a,b)
+        for k in IDS:
+            assert actual[k]["status"]==expected[k]["status"], (c["name"],k)
+            assert actual[k]["value"]==pytest.approx(expected[k]["value"],abs=1e-9,rel=1e-8),(c["name"],k)

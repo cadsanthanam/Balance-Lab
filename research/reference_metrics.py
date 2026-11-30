@@ -311,7 +311,163 @@ def generate():
     path=Path(__file__)
     return dict(schema="BL.METRIC.ORACLE.CANDIDATE.1",python=platform.python_version(),sympy=sp.__version__,sourceSha256=hashlib.sha256(path.read_bytes()).hexdigest(),cases=out)
 
+
+def fast_metrics(plant, pieces, commands, a, b):
+    """Independent high-order dense integration for long physical traces.
+
+    Vectorized analytic monomial moments, not GL4. Root-free intervals are
+    identified with conservative coefficient bounds; possible roots use the
+    independent symbolic oracle. No sampled estimate of band membership.
+    """
+    import numpy as np
+    if a==b:
+        return metrics(plant,[],[],a,b,next(p.state(a) for p in pieces if p.t0<=a<=p.t1))
+    data=list(overlaps(pieces,a,b))
+    if not data:raise ValueError("no accepted overlaps")
+    n=len(data);width=max(max(len(p.theta),len(p.omega)) for p,*_ in data)
+    x=np.zeros((n,width));y=x.copy();q0=np.empty(n);q1=np.empty(n);dt=np.empty(n);t0=np.empty(n)
+    tau=np.empty(n);dist=np.empty(n);peak=0.
+    for i,(p,l,r,lo,hi) in enumerate(data):
+        x[i,:len(p.theta)]=p.theta;y[i,:len(p.omega)]=p.omega
+        q0[i]=float(lo);q1[i]=float(hi);dt[i]=p.dt;t0[i]=p.t0
+        c=commands[p.command]
+        if c.t0>l or c.t1<r:raise ValueError("held command mismatch")
+        tau[i]=c.applied;dist[i]=p.disturbance
+        peak=max(peak,abs(p.state(l)[0]),abs(p.state(r)[0]))
+    # Independent antiderivative moments. Factor the difference of powers to
+    # avoid cancellation in very short partial intervals.
+    def moments(k):
+        lo=q0[:,None];hi=q1[:,None]
+        return (hi-lo)*np.column_stack([sum(q1**(j-z)*q0**z for z in range(j+1))/(j+1) for j in range(k)])
+    mom=moments(2*width)
+    def integrate(c):return np.sum(c*mom[:,:c.shape[1]],axis=1)*dt
+    def square(c):
+        z=np.zeros((n,2*width-1))
+        for j in range(width):
+            for k in range(width):z[:,j+k]+=c[:,j]*c[:,k]
+        return z
+    sx=integrate(x);sy=integrate(y);sxx=integrate(square(x));syy=integrate(square(y))
+    xt=np.zeros((n,width+1));xt[:,:width]=x*(t0-a)[:,None];xt[:,1:]+=x*dt[:,None]
+    st=integrate(xt)
+    def no_root(c,level=0.):
+        v=c[:,0]-level;tail=np.sum(np.abs(c[:,1:]),axis=1)
+        guard=128*np.finfo(float).eps*np.maximum(1.,np.abs(v)+tail+abs(level))
+        return np.abs(v)>tail+guard
+    xclear=no_root(x);yclear=no_root(y)
+    iae=np.abs(sx);itae=np.abs(st);abswa=np.abs(tau*sy)
+    one=poly((1.,))
+    for i,(p,l,r,lo,hi) in enumerate(data):
+        xp=None;yp=None
+        if not xclear[i] and any(p.theta):
+            xp=poly(p.theta);iae[i]=float(rat(p.dt)*abs_integral(xp,one,lo,hi))
+            weight=sp.Poly(rat(p.t0)-rat(a)+rat(p.dt)*Q,Q,domain=sp.QQ)
+            itae[i]=float(rat(p.dt)*abs_integral(xp,weight,lo,hi))
+        if tau[i]!=0 and not yclear[i] and any(p.omega):
+            yp=poly(p.omega);abswa[i]=float(rat(p.dt)*abs_integral(rat(tau[i])*yp,one,lo,hi))
+        derivative=np.arange(1,len(p.theta))*np.array(p.theta[1:])
+        if len(derivative)>1 and abs(derivative[0])<=sum(abs(derivative[1:]))+128*np.finfo(float).eps*max(1.,sum(abs(derivative))):
+            if xp is None:xp=poly(p.theta)
+            for q in roots(xp.diff(),lo,hi):peak=max(peak,abs(float(xp.eval(q))))
+        for q in (float(lo),float(hi)):peak=max(peak,abs(float(np.polynomial.polynomial.polyval(q,p.theta))))
+    clear=np.column_stack([no_root(x,ALPHA),no_root(x,-ALPHA),no_root(y,BETA),no_root(y,-BETA)]).all(axis=1)
+    band=0.;suffix=None;prior=None
+    for i,(p,l,r,lo,hi) in enumerate(data):
+        if clear[i]:
+            inside=abs(x[i,0])<=ALPHA and abs(y[i,0])<=BETA
+            points=[inside,inside];cells=[inside];cuts=[lo,hi]
+            if any((abs(v[0])<=ALPHA and abs(v[1])<=BETA)!=inside for v in (p.state(l),p.state(r))):
+                raise ArithmeticError("root-free endpoint contradiction")
+        else:
+            cuts,points,cells=band_cells(p,l,r,lo,hi)
+        if prior is not None and prior!=points[0]:raise ArithmeticError("shared boundary contradiction")
+        if not points[0]:suffix=None
+        elif suffix is None:suffix=rat(l)
+        for j,inside in enumerate(cells):
+            if inside:
+                band+=float(rat(p.dt)*(cuts[j+1]-cuts[j]))
+                if suffix is None:suffix=rat(l) if j==0 else rat(p.t0)+rat(p.dt)*cuts[j]
+            else:suffix=(rat(r) if j+1==len(cuts)-1 else rat(p.t0)+rat(p.dt)*cuts[j+1]) if points[j+1] else None
+        prior=points[-1]
+    start,end=data[0][0].state(a),data[-1][0].state(b);D=b-a
+    raw=applied=0.;sq=[];clip=[];lim=[];cursor=a
+    for c in commands:
+        l,r=max(a,c.t0),min(b,c.t1)
+        if r<=l:continue
+        if l!=cursor:raise ValueError("command coverage gap")
+        cursor=r;raw=max(raw,abs(c.raw));applied=max(applied,abs(c.applied));sq.append((r-l)*c.applied**2);clip.append((r-l)*int(c.clipped));lim.append((r-l)*int(c.at_limit))
+    if cursor!=b:raise ValueError("command coverage gap")
+    sq,clip,lim=map(math.fsum,(sq,clip,lim));ise=math.fsum(sxx);loss=plant.b*math.fsum(syy);wa=math.fsum(tau*sy);wd=math.fsum(dist*sy)
+    out=dict(peak_angle=peak,final_angle=end[0],final_rate=end[1],iae=math.fsum(iae),ise=ise,itae=math.fsum(itae),rms_angle=math.sqrt(ise/D),rms_rate=math.sqrt(math.fsum(syy)/D),band_time_fraction=band/D,peak_raw_torque=raw,peak_applied_torque=applied,torque_squared_integral=sq,torque_rms=math.sqrt(sq/D),clipped_duration=clip,clipped_fraction=clip/D,at_limit_duration=lim,actuator_work_signed=wa,actuator_work_absolute=math.fsum(abswa),disturbance_work_signed=wd,damping_loss=loss,energy_balance_residual=((plant.energy(end)-plant.energy(start))-wa)-wd+loss)
+    return {k:value(out[k]) for k in IDS}
+
+def nonlinear_reference(row, candidate_trace=None):
+    """Independent DOP853 with exact resolved gains, not gain re-design.
+    Reports physical-reference metrics separately from candidate-dense parity.
+    """
+    from reference_runtime import simulate
+    c=row["config"];g=row["gain"]["gains"];p=Plant(c["plant"]["mpKg"],c["plant"]["hM"])
+    mode=next(l["antiWindup"] for l in c["lanes"] if l["gainSpec"]["sourceId"]==row["sourceId"])
+    r,sols=simulate(p,[g[k] for k in ("kp","ki","kd")],c["tsUs"],c["theta0Rad"],c["disturbanceNm"],c["capNm"],mode)
+    commands=[]
+    for i,tx in enumerate(r["commands"]):
+        a=tx["tUs"]/1e6;b=r["commands"][i+1]["tUs"]/1e6 if i+1<len(r["commands"]) else r["time"]
+        commands.append(Command(a,b,tx["raw"],tx["applied"],tx["clipped"],tx["atLimit"]))
+    ps=dop853_pieces(sols,commands)
+    actual=fast_metrics(p,ps,commands,0,r["time"])
+    result={"reason":r["reason"],"time":r["time"],"state":r["state"],"observedMetrics":actual}
+    if candidate_trace is not None:
+        # Decode original trial values; use candidate's stored state at each accepted end.
+        s=candidate_trace["segments"];states=candidate_trace["states"];cn=candidate_trace["commandNumbers"];cf=candidate_trace["commandFlags"]
+        pp=[];cc=[]
+        for i in range(0,len(cn),18):
+            j=i//18*5
+            cc.append(Command(cn[i],cn[i+1],cn[i+12],cn[i+13],bool(cf[j]),bool(cf[j+1])))
+        for i in range(0,len(s),14):
+            a,b,dt,q=s[i:i+4];x0=s[i+4:i+6];x1=s[i+6:i+8];f0=s[i+8:i+10];f1=s[i+10:i+12];j=i//14
+            pp.append(Piece(a,b,dt,q,hermite(x0[0],x1[0],f0[0],f1[0],dt),hermite(x0[1],x1[1],f0[1],f1[1],dt),tuple(x0),tuple(states[(j+1)*3+1:(j+1)*3+3]),int(s[i+12]),s[i+13]))
+        dense=fast_metrics(p,pp,cc,0,row["tEndS"]);old={m["id"]:m for m in row["metrics"] if m["windowId"]=="O"}
+        differences=[]
+        for k in IDS:
+            v,w=old[k],dense[k]
+            error=None if v["value"] is None or w["value"] is None else abs(v["value"]-w["value"])
+            match=v["status"]==w["status"] and (error<=max(1e-9,1e-8*abs(w["value"])) if error is not None else v["value"] is None and w["value"] is None)
+            differences.append(dict(id=k,candidate=v["value"],reference=w["value"],error=error,statusMatch=v["status"]==w["status"],passed=match))
+        result["candidateDenseParity"]=differences
+        # Compare physical states at every available 1-ms grid point; use stored
+        # terminal/accepted boundaries rather than extrapolation.
+        ends=[p.t1 for p in pp];import bisect
+        maxima=[0.,0.];common=min(row["tEndS"],r["time"])
+        for t,theta,omega in r["grid"]:
+            if t>common:break
+            q=pp[min(bisect.bisect_left(ends,t),len(pp)-1)].state(t)
+            maxima=[max(maxima[0],abs(q[0]-theta)),max(maxima[1],abs(q[1]-omega))]
+        result["trajectoryError"]=maxima
+        result["trajectoryPass"]=row["terminalReason"]==r["reason"] and abs(row["tEndS"]-r["time"])<=1e-4 and maxima[0]<=1e-4 and maxima[1]<=1e-3
+    return result
+
+def compare_benchmark_file(rows_path, output_path, limit=None):
+    import gzip
+    rows=[json.loads(s) for s in rows_path.read_text().splitlines() if s]
+    # Fixed original row order, not selected by performance.
+    selected=rows if limit is None else rows[:limit]
+    results=[]
+    for row in selected:
+        record={"caseId":row["caseId"],"sourceId":row["sourceId"],"attempt":row["attempt"]}
+        try:
+            if not row["traceRef"]:raise ValueError("no accepted trace")
+            with gzip.open(rows_path.parent/row["traceRef"],"rt") as f:trace=json.load(f)
+            record["reference"]=nonlinear_reference(row,trace)
+            record["status"]="PASS" if record["reference"]["trajectoryPass"] and all(x["passed"] for x in record["reference"]["candidateDenseParity"]) else "FAIL"
+        except Exception as e:record.update(status="UNAVAILABLE",diagnostic=str(e))
+        results.append(record)
+        with output_path.open("a") as f:f.write(json.dumps(record,allow_nan=False,separators=(",",":"))+"\n")
+    return all(r["status"]=="PASS" for r in results) and len(results)==len(selected) and bool(results)
+
 if __name__=="__main__":
-    parser=argparse.ArgumentParser();parser.add_argument("--output",type=Path,required=True);args=parser.parse_args()
+    parser=argparse.ArgumentParser();parser.add_argument("--output",type=Path,required=True);parser.add_argument("--benchmark-rows",type=Path);parser.add_argument("--limit",type=int);args=parser.parse_args()
+    if args.benchmark_rows:
+        args.output.parent.mkdir(parents=True,exist_ok=True)
+        args.output.unlink(missing_ok=True)
+        raise SystemExit(0 if compare_benchmark_file(args.benchmark_rows,args.output,args.limit) else 2)
     data=generate();args.output.parent.mkdir(parents=True,exist_ok=True)
     args.output.write_text(json.dumps(data,allow_nan=False,separators=(",",":"))+"\n",encoding="utf-8")
