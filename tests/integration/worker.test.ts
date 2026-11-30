@@ -46,6 +46,16 @@ describe('Wave 7A atomic assembly',()=>{
   if(!t)throw Error('missing tilt trace');expect(get(sampleAt(t,t.terminal.tS)).ended).toBe(true);
   expect(p.result.lanes.every(l=>l.metrics.filter(m=>m.windowId==='C').length===21)).toBe(true);
  },180000);
+ it('four sequential lanes preserve the exact deterministic single-lane numeric trace',async()=>{
+  const c=config({theta0Rad:25*Math.PI/180,capNm:2,comparisonFactor:'MANUAL_GAINS',lanes:[{laneId:'lane-1',gainSpec:manual(0),antiWindup:'CONDITIONAL'},{laneId:'lane-2',gainSpec:manual(.1),antiWindup:'CONDITIONAL'},{laneId:'lane-3',gainSpec:manual(.2),antiWindup:'CONDITIONAL'},{laneId:'lane-4',gainSpec:manual(.3),antiWindup:'CONDITIONAL'}]});
+  const b=binding(c),all=get(await assemble('four',b,get(runHash(b)),ctx,{yieldTask:fast}));
+  expect(all.result.comparisonStatus).toBe('COMPLETE');expect(all.result.lanes.length).toBe(4);
+  const single=binding(config({theta0Rad:c.theta0Rad,capNm:c.capNm,lanes:[c.lanes[2]!].map(l=>({...l,laneId:'lane-1'}))}));
+  const one=get(await assemble('one',single,get(runHash(single)),ctx,{yieldTask:fast}));
+  const a=all.result.lanes[2]?.trace,z=one.result.lanes[0]?.trace;if(!a||!z)throw Error('missing comparison trace');
+  for(const key of ['states','segments','commandNumbers','commandFlags'] as const)expect(a[key]).toEqual(z[key]);
+  expect(a.terminal).toEqual(z.terminal);expect(a.counts).toEqual(z.counts);
+ },180000);
  it('actual macrotask cancellation during preflight does not invent evidence',async()=>{
   const b=binding();let flag=false;setTimeout(()=>{flag=true;},0);
   const p=await assemble('cancel-preflight',b,get(runHash(b)),ctx,{cancelled:()=>flag});expect(p).toMatchObject({ok:false,code:'CANCELLED'});
@@ -60,6 +70,13 @@ describe('Wave 7A atomic assembly',()=>{
  it('equilibrium horizon completes with exact zero RMS',async()=>{
   const b=binding(),p=get(await assemble('equilibrium',b,get(runHash(b)),ctx,{yieldTask:fast}));const l=p.result.lanes[0]!;
   expect(p.type).toBe('RESULT');expect(l.terminalReason).toBe('HORIZON_REACHED');expect(l.analysisStatus).toBe('COMPLETE');expect(l.metrics.length).toBe(63);expect(l.metrics.find(m=>m.id==='rms_angle'&&m.windowId==='F')?.value).toBe(0);
+ },180000);
+ it('assembled cancellation during analysis retains physical completion and explicit unresolved rows',async()=>{
+  const b=binding(config({disturbanceNm:.01}));let ticks=0,flag=false;
+  const p=get(await assemble('cancel-analysis',b,get(runHash(b)),ctx,{cancelled:()=>flag,yieldTask:async()=>{if(++ticks===130){setTimeout(()=>{flag=true;},0);await macro();}}}));
+  const l=p.result.lanes[0]!;expect(flag).toBe(true);expect(p.type).toBe('CANCELLED');expect(p.result.comparisonStatus).toBe('COMPLETE');
+  expect(l.terminalReason).toBe('HORIZON_REACHED');expect(l.executionStatus).toBe('TERMINATED');expect(l.analysisStatus).toBe('INCOMPLETE');expect(p.result.analysisStatus).toBe('INCOMPLETE');
+  expect(l.metrics.length).toBe(63);expect(l.metrics.some(m=>m.windowId==='O'&&m.status==='VALID')).toBe(true);expect(l.metrics.some(m=>m.windowId==='POST'&&m.status==='ANALYSIS_UNAVAILABLE'&&m.value===null)).toBe(true);
  },180000);
  it('interruption of later analysis preserves established rows and physical horizon',async()=>{
   const b=binding(config({disturbanceNm:.01})),p=get(await assemble('disturbed',b,get(runHash(b)),ctx,{yieldTask:fast})),l=p.result.lanes[0]!;
