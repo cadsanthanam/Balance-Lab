@@ -313,8 +313,9 @@ def verify_validation_lock(manifest_bytes,manifest_sha,binding,blobs,partition_b
     for k,h in expected.items():
         require(type(blobs[k]) is bytes and len(blobs[k])<=REPORT_LIMIT and digest(h) and sha(blobs[k])==h,
                 "bound evidence digest mismatch "+k)
+    require(len(blobs["parameters"])<=131072,"parameter byte limit")
     params=strict_bytes(blobs["parameters"],b["parameterSha256"])
-    require(len(blobs["parameters"])<=131072 and type(params) is dict and params.get("schemaId")=="BL.ML.PARAMS.1"
+    require(type(params) is dict and params.get("schemaId")=="BL.ML.PARAMS.1"
             and params.get("sourceId")=="BL.GAIN.ML.1","incompatible parameter evidence")
     training=params.get("training");require(type(training) is dict,"missing training provenance")
     require(training.get("configSha256")==b["trainingConfigSha256"] and training.get("environmentSha256")==b["environmentSha256"],
