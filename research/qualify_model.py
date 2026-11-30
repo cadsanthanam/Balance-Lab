@@ -341,6 +341,7 @@ def closed_loop_report(binding,rows,expected_bytes,expected_sha,evidence):
     Full trace physics/metric replay belongs to F074/03 and is not replaced here.
     No actual locked data generation or inference.
     """
+    require(type(evidence) is dict,"expected bound attempt evidence map")
     plan=strict_bytes(expected_bytes,expected_sha)
     require(type(plan) is list and len(plan)==751,"expected 751 registered cases")
     expected={}
@@ -385,10 +386,11 @@ def closed_loop_report(binding,rows,expected_bytes,expected_sha,evidence):
             metrics=a.get("metrics");require(type(metrics) is list,"missing full metric evidence")
             rms=[m for m in metrics if m.get("id")=="rms_angle" and m.get("windowId")=="F"]
             require(len(rms)<=1 and l["rmsAngleF"]==(rms[0] if rms else None),"RMS projection mismatch")
+            require(l["executionStatus"] in ("NOT_EXECUTED","TERMINATED","INCOMPLETE") and l["analysisStatus"] in ("NOT_RUN","NOT_APPLICABLE","COMPLETE","INCOMPLETE"),"lane disposition")
             if l["traceEvidenceSha256"] is not None:
                 require(digest(trace_sha) and trace_sha==l["traceEvidenceSha256"],"trace identity mismatch")
                 trace=strict_bytes(trace_raw,trace_sha);require(trace.get("header",{}).get("runId")==l["runId"] and trace["header"].get("reproductionHash")==l["reproductionHash"] and trace.get("terminal",{}).get("reason")==l["terminalReason"],"trace projection mismatch")
-            else:require(trace_raw is None and trace_sha is None,"unexpected trace")
+            else:require(trace_raw is None and trace_sha is None and l["runId"] is None and l["reproductionHash"] is None,"unexpected trace identity")
             rejected=a.get("preflight")=="REJECTED" and l["executionStatus"]=="NOT_EXECUTED" and l["traceEvidenceSha256"] is None and not metrics and l["initialSettling"] is None and l["recovery"] is None and nonempty(a.get("diagnostic"))
             physical=l["executionStatus"]=="TERMINATED" and l["terminalReason"] in ("HORIZON_REACHED","TILT_LIMIT")
             valid=valid and ((i==4 and rejected) or (a.get("preflight")=="ACCEPTED" and physical and l["analysisStatus"]=="COMPLETE" and l["traceEvidenceSha256"] is not None and bool(metrics) and all(m.get("status") not in ("ANALYSIS_UNAVAILABLE","UNAVAILABLE") for m in metrics) and all(t is not None and t["status"] not in ("UNAVAILABLE","ANALYSIS_UNAVAILABLE") for t in (l["initialSettling"],l["recovery"]))))

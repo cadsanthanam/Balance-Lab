@@ -110,6 +110,8 @@ function determinate(a:Attempt,c:AICase):boolean{
  return (eligible?validTime(i,'SETTLED','NOT_SETTLED'):i.status==='CENSORED'&&i.valueS===null)&&
  (c.dNm===0?j.status==='NOT_APPLICABLE'&&j.valueS===null:full(lane(a))?validTime(j,'RECOVERED','NOT_RECOVERED'):j.status==='CENSORED'&&j.valueS===null);
 }
+const assessed=new WeakSet<CaseRow>();
+function freeze<T>(v:T):T{if(v!==null&&typeof v==='object'){for(const x of Object.values(v))freeze(x);Object.freeze(v);}return v;}
 export function assessCase(c:AICase,b:Binding,attempts:readonly Attempt[]):CaseRow{
  checkIdentity(b);require(attempts.length===5&&attempts.every((a,i)=>a.sourceId===AI_SOURCES[i]),'Missing, duplicate or reordered attempts');
  const ch=commonConfigHash(c);
@@ -123,13 +125,13 @@ export function assessCase(c:AICase,b:Binding,attempts:readonly Attempt[]):CaseR
   }
  }
  const lanes=Object.freeze(attempts.map(lane)),checks=predicates(lanes,attempts.every(a=>determinate(a,c)));
- return Object.freeze({caseId:c.id,commonConfigHash:ch,lanes,checks,diagnostic:checks.some(x=>x.status==='FAIL')?'Required case predicate failed':null});
+ const row=freeze(structuredClone({caseId:c.id,commonConfigHash:ch,lanes,checks,diagnostic:checks.some(x=>x.status==='FAIL')?'Required case predicate failed':null}));assessed.add(row);return row;
 }
 export function constructedReport(plan:readonly AICase[],rows:readonly CaseRow[],b:Binding){
  checkIdentity(b);const expected=constructedPlan();
  require(plan.length===751&&plan.every((c,i)=>hash(c)===hash(expected[i])),'Unregistered constructed plan');
  const issues:string[]=[],seen=new Set<string>();let last=-1;
- for(const r of rows){const i=plan.findIndex(c=>c.id===r.caseId);require(i>last&&!seen.has(r.caseId)&&r.commonConfigHash===commonConfigHash(plan[i]!),'Case order/identity mismatch');last=i;seen.add(r.caseId);if(r.checks.some(x=>x.status==='FAIL'))issues.push('Case failed '+r.caseId);}
+ for(const r of rows){require(assessed.has(r),'Unassessed case projection');const i=plan.findIndex(c=>c.id===r.caseId);require(i>last&&!seen.has(r.caseId)&&r.commonConfigHash===commonConfigHash(plan[i]!),'Case order/identity mismatch');last=i;seen.add(r.caseId);if(r.checks.some(x=>x.status==='FAIL'))issues.push('Case failed '+r.caseId);}
  for(const c of plan)if(!seen.has(c.id))issues.push('Missing '+c.id);
  const checkCounts=CHECK_IDS.map(id=>({id,pass:rows.filter(r=>r.checks.some(c=>c.id===id&&c.status==='PASS')).length,fail:rows.filter(r=>r.checks.some(c=>c.id===id&&c.status==='FAIL')).length,notApplicable:rows.filter(r=>r.checks.some(c=>c.id===id&&c.status==='NOT_APPLICABLE')).length}));
  const perSource=AI_SOURCES.map((sourceId,i)=>{const l=rows.map(r=>r.lanes[i]!),timing=l.flatMap(x=>[x.initialSettling?.status,x.recovery?.status]);return {sourceId,full:l.filter(full).length,tilt:l.filter(x=>x.terminalReason==='TILT_LIMIT').length,rejected:l.filter(x=>x.executionStatus==='NOT_EXECUTED').length,incomplete:l.filter(x=>x.executionStatus==='INCOMPLETE').length,settled:timing.filter(x=>x==='SETTLED').length,notSettled:timing.filter(x=>x==='NOT_SETTLED').length,recovered:timing.filter(x=>x==='RECOVERED').length,notRecovered:timing.filter(x=>x==='NOT_RECOVERED').length,censored:timing.filter(x=>x==='CENSORED').length,notApplicable:timing.filter(x=>x==='NOT_APPLICABLE').length};});
