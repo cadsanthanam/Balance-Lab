@@ -24,13 +24,11 @@ for _name in ("OMP_NUM_THREADS","OPENBLAS_NUM_THREADS","MKL_NUM_THREADS","BLIS_N
     os.environ.setdefault(_name,"1")
 import numpy as np
 import scipy
-from scipy.linalg import expm
-from scipy.signal import place_poles
+from reference_control import candidate_label, independent_label
 from threadpoolctl import threadpool_info
 
 VERSION="1.0.0"
 TS_US=5000
-T=TS_US/1e6
 ANCHORS=((.8,.3),(.8,.45),(.8,.6),(.2,.3),(.2,.6),(.4,.3),(.4,.6),(.6,.3),(.6,.6),(0.,.45))
 ROOT=Path(__file__).resolve().parent
 PROFILE=dict(physicalModelId="BL.PENDULUM.FIXED_PIVOT.1",physicalModelVersion=VERSION,
@@ -71,7 +69,7 @@ def canonical_json(value):
 def canonical_bytes(v):return canonical_json(v).encode("utf-8")
 def canonical(mp,h):
     if type(mp) not in (float,int) or type(h) not in (float,int):raise ValueError("feature type")
-    if not math.isfinite(mp) or not math.isfinite(h) or not (0<=mp<=.8 and .3<=h<=.6):raise ValueError("feature domain")
+    if not (0<=mp<=.8 and .3<=h<=.6) or not math.isfinite(mp) or not math.isfinite(h):raise ValueError("feature domain")
     return (0.,.45) if mp==0 else (float(mp),float(h))
 def key(mp,h):return struct.pack(">dd",*canonical(mp,h)).hex()
 def feature_record(mp,h):
@@ -91,96 +89,26 @@ def protocol():
         rowEncoding="canonical JSON UTF-8; ordered rows; exact big-endian feature key",
         lockSha256=file_sha(ROOT/"requirements.lock.txt"))
 
-def identity():return [[1. if i==j else 0. for j in range(3)] for i in range(3)]
-def ascending_sum(values):
-    s=0.
-    for x in values:s+=x
-    return s
-def norm(a):return max(ascending_sum(abs(x) for x in r) for r in a)
-def product(a,b):
-    return [[ascending_sum(a[i][k]*b[k][j] for k in range(3)) for j in range(3)] for i in range(3)]
-def candidate_expm(a):
-    n=norm(a)
-    if not math.isfinite(n):raise ArithmeticError("nonfinite norm")
-    if n==0:return identity()
-    s=max(0,math.ceil(math.log2(n/.5)))
-    if s>32:raise ArithmeticError("scaling limit")
-    q=[[x/(2**s) for x in r] for r in a];term=identity();total=identity();small=0
-    for j in range(1,81):
-        term=[[x/j for x in r] for r in product(term,q)]
-        total=[[total[i][k]+term[i][k] for k in range(3)] for i in range(3)]
-        if not all(math.isfinite(x) for r in term+total for x in r):raise ArithmeticError("nonfinite exponential")
-        small=small+1 if norm(term)<=2**-54*max(1,norm(total)) else 0
-        if small==2:break
-    if small!=2:raise ArithmeticError("exponential convergence")
-    for _ in range(s):total=product(total,total)
-    if not all(math.isfinite(x) for r in total for x in r) or total[2]!=[0.,0.,1.]:raise ArithmeticError("invalid exponential")
-    return total
-def coeff(a):
-    x,b,c=a[0];d,e,f=a[1];g,h,i=a[2]
-    return [-(x+e+i),(x*e-b*d)+(x*i-c*g)+(e*i-f*h),-(x*(e*i-f*h)-b*(d*i-f*g)+c*(d*h-e*g))]
-def solve(a,rhs):
-    m=[r[:] for r in a];b=rhs[:]
-    for i in range(3):
-        scale=max(map(abs,m[i]))
-        if not math.isfinite(scale) or scale==0:raise ArithmeticError("invalid row scale")
-        m[i]=[v/scale for v in m[i]];b[i]/=scale
-    for k in range(3):
-        p=max(range(k,3),key=lambda j:abs(m[j][k]))
-        if abs(m[p][k])<=1e-14:raise ArithmeticError("rank loss")
-        m[k],m[p]=m[p],m[k];b[k],b[p]=b[p],b[k]
-        for i in range(k+1,3):
-            f=m[i][k]/m[k][k]
-            for j in range(k,3):m[i][j]-=f*m[k][j]
-            b[i]-=f*b[k]
-    x=[0.]*3
-    for i in range(2,-1,-1):
-        v=b[i]
-        for j in range(i+1,3):v-=m[i][j]*x[j]
-        x[i]=v/m[i][i]
-    res=max(abs(ascending_sum(v*x[j] for j,v in enumerate(r))-rhs[i]) for i,r in enumerate(a))
-    if not all(math.isfinite(v) for v in x+[res]) or res>1e-10*max(1,*map(abs,rhs)):raise ArithmeticError("solve residual")
-    return x,res
-def target_matrix(mp,h):
-    I=(1*.6*.6)/3+(mp*h)*h;G=9.81*((1*.6)/2+mp*h)
-    return [[0.,T,0.],[(G/I)*T,(-.08/I)*T,(1/I)*T],[0.,0.,0.]]
-def candidate_label(mp,h):
-    E=candidate_expm(target_matrix(mp,h))
-    H=[[(E[0][0]-1)/T,E[0][1]/T,0.],[E[1][0]/T,(E[1][1]-1)/T,0.],[-1.,0.,0.]]
-    V=[E[0][2]/T,E[1][2]/T,0.];base=coeff(H)
-    columns=[]
-    for j in range(3):
-        c=coeff([[H[i][k]-(V[i] if k==j else 0.) for k in range(3)] for i in range(3)])
-        columns.append([c[i]-base[i] for i in range(3)])
-    a=-5.1;b=math.sqrt(9.99);w=math.expm1(-1.2*T)/T
-    u=(math.expm1(T*a)*math.cos(T*b)-2*math.sin(T*b/2)**2)/T
-    v=math.exp(T*a)*math.sin(T*b)/T;mag=u*u+v*v
-    target=[-(w+2*u),mag+2*w*u,-w*mag]
-    k,res=solve([[columns[j][i] for j in range(3)] for i in range(3)],[target[i]-base[i] for i in range(3)])
-    return [k[0],-k[2],k[1]],res
-def independent_label(mp,h):
-    # Separate matrix construction and SciPy exponential/placement.
-    I=.12+(mp*h)*h;G=9.81*(.3+mp*h)
-    E=expm(T*np.array([[0.,1.,0.],[G/I,-.08/I,1/I],[0.,0.,0.]],dtype=np.float64))
-    A=np.array([[E[0,0],E[0,1],0.],[E[1,0],E[1,1],0.],[-T,0.,1.]])
-    B=np.array([[E[0,2]],[E[1,2]],[0.]])
-    desired=np.exp(T*np.array([-1.2,-5.1+1j*math.sqrt(9.99),-5.1-1j*math.sqrt(9.99)]))
-    K=place_poles(A,B,desired).gain_matrix[0]
-    return [float(K[0]),float(-K[2]),float(K[1])],A,B,desired
+class LabelFailure(ArithmeticError):
+    def __init__(self,message,record):
+        super().__init__(message);self.record=record
+
 def label(mp,h):
     m,z=canonical(mp,h)
     g,res=candidate_label(m,z);ref,A,B,poles=independent_label(m,z)
+    record=dict(target=g if all(math.isfinite(v) for v in g) else None,independentTarget=ref if all(math.isfinite(v) for v in ref) else None,solveResidual=res if math.isfinite(res) else None)
     for triple in (g,ref):
         if not all(math.isfinite(v) and 0<v<=b for v,b in zip(triple,(80,120,20),strict=True)):
-            raise ArithmeticError("invalid target bounds")
+            raise LabelFailure("invalid target bounds",record)
     errors=[abs(a-b) for a,b in zip(g,ref,strict=True)]
     def pole_error(k):
         roots=np.linalg.eigvals(A-B@np.array([[k[0],k[2],-k[1]]]))
         return float(min(max(abs(a-b) for a,b in zip(roots,p)) for p in permutations(poles)))
     pe=pole_error(g);re=pole_error(ref)
+    record.update(absoluteError=[v if math.isfinite(v) else None for v in errors],poleResidual=pe if math.isfinite(pe) else None,independentPoleResidual=re if math.isfinite(re) else None)
     if not all(e<=max(1e-7,1e-8*abs(b)) for e,b in zip(errors,ref)) or not all(math.isfinite(e) and e<=1e-8 for e in (pe,re)):
-        raise ArithmeticError("independent target parity or pole residual failure")
-    return dict(target=g,independentTarget=ref,absoluteError=errors,solveResidual=res,poleResidual=pe,independentPoleResidual=re)
+        raise LabelFailure("independent target parity or pole residual failure",record)
+    return record
 
 def partition_inputs(role):
     # Deliberately no locked test or qualification coverage path in this wave.
@@ -214,6 +142,7 @@ def generate_partition(role,previous_keys=frozenset()):
             seen.add(row["featureKey"])
             row.update(label(m,h));row["status"]="PASS"
         except Exception as exc:
+            if isinstance(exc,LabelFailure):row.update(exc.record)
             row.update(status="FAIL",diagnostic=str(exc));rows.append(row)
             raise GenerationFailure(f"{row_id}: {exc}",rows) from exc
         rows.append(row)
