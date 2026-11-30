@@ -110,7 +110,7 @@ function determinate(a:Attempt,c:AICase):boolean{
  return (eligible?validTime(i,'SETTLED','NOT_SETTLED'):i.status==='CENSORED'&&i.valueS===null)&&
  (c.dNm===0?j.status==='NOT_APPLICABLE'&&j.valueS===null:full(lane(a))?validTime(j,'RECOVERED','NOT_RECOVERED'):j.status==='CENSORED'&&j.valueS===null);
 }
-const assessed=new WeakSet<CaseRow>();
+const assessed=new WeakMap<CaseRow,string>();
 function freeze<T>(v:T):T{if(v!==null&&typeof v==='object'){for(const x of Object.values(v))freeze(x);Object.freeze(v);}return v;}
 export function assessCase(c:AICase,b:Binding,attempts:readonly Attempt[]):CaseRow{
  checkIdentity(b);require(attempts.length===5&&attempts.every((a,i)=>a.sourceId===AI_SOURCES[i]),'Missing, duplicate or reordered attempts');
@@ -125,23 +125,27 @@ export function assessCase(c:AICase,b:Binding,attempts:readonly Attempt[]):CaseR
   }
  }
  const lanes=Object.freeze(attempts.map(lane)),checks=predicates(lanes,attempts.every(a=>determinate(a,c)));
- const row=freeze(structuredClone({caseId:c.id,commonConfigHash:ch,lanes,checks,diagnostic:checks.some(x=>x.status==='FAIL')?'Required case predicate failed':null}));assessed.add(row);return row;
+ const row=freeze(structuredClone({caseId:c.id,commonConfigHash:ch,lanes,checks,diagnostic:checks.some(x=>x.status==='FAIL')?'Required case predicate failed':null}));assessed.set(row,hash(b));return row;
 }
 export function constructedReport(plan:readonly AICase[],rows:readonly CaseRow[],b:Binding){
  checkIdentity(b);const expected=constructedPlan();
  require(plan.length===751&&plan.every((c,i)=>hash(c)===hash(expected[i])),'Unregistered constructed plan');
  const issues:string[]=[],seen=new Set<string>();let last=-1;
- for(const r of rows){require(assessed.has(r),'Unassessed case projection');const i=plan.findIndex(c=>c.id===r.caseId);require(i>last&&!seen.has(r.caseId)&&r.commonConfigHash===commonConfigHash(plan[i]!),'Case order/identity mismatch');last=i;seen.add(r.caseId);if(r.checks.some(x=>x.status==='FAIL'))issues.push('Case failed '+r.caseId);}
+ for(const r of rows){require(assessed.get(r)===hash(b),'Unassessed or mismatched case projection');const i=plan.findIndex(c=>c.id===r.caseId);require(i>last&&!seen.has(r.caseId)&&r.commonConfigHash===commonConfigHash(plan[i]!),'Case order/identity mismatch');last=i;seen.add(r.caseId);}
  for(const c of plan)if(!seen.has(c.id))issues.push('Missing '+c.id);
+ for(const r of rows)if(r.checks.some(x=>x.status==='FAIL'))issues.push('Case failed '+r.caseId);
  const checkCounts=CHECK_IDS.map(id=>({id,pass:rows.filter(r=>r.checks.some(c=>c.id===id&&c.status==='PASS')).length,fail:rows.filter(r=>r.checks.some(c=>c.id===id&&c.status==='FAIL')).length,notApplicable:rows.filter(r=>r.checks.some(c=>c.id===id&&c.status==='NOT_APPLICABLE')).length}));
  const perSource=AI_SOURCES.map((sourceId,i)=>{const l=rows.map(r=>r.lanes[i]!),timing=l.flatMap(x=>[x.initialSettling?.status,x.recovery?.status]);return {sourceId,full:l.filter(full).length,tilt:l.filter(x=>x.terminalReason==='TILT_LIMIT').length,rejected:l.filter(x=>x.executionStatus==='NOT_EXECUTED').length,incomplete:l.filter(x=>x.executionStatus==='INCOMPLETE').length,settled:timing.filter(x=>x==='SETTLED').length,notSettled:timing.filter(x=>x==='NOT_SETTLED').length,recovered:timing.filter(x=>x==='RECOVERED').length,notRecovered:timing.filter(x=>x==='NOT_RECOVERED').length,censored:timing.filter(x=>x==='CENSORED').length,notApplicable:timing.filter(x=>x==='NOT_APPLICABLE').length};});
  return {schemaId:'BL.ML.REPORT.1',schemaVersion:'1.0.0',kind:'CLOSED_LOOP',...b.identity,stage:'GAIN_EVALUATED',plannedCount:751,actualCount:rows.length,outcome:issues.length?'FAIL':'PASS',rows,summary:{caseCount:rows.length,checkCounts,perSource,improvedCompletion:rows.filter(r=>full(r.lanes[0]!)&&!full(r.lanes[1]!)).length,improvedSettling:rows.filter(r=>r.lanes[0]!.initialSettling?.status==='SETTLED'&&r.lanes[1]!.initialSettling?.status!=='SETTLED').length,improvedRecovery:rows.filter(r=>r.lanes[0]!.recovery?.status==='RECOVERED'&&r.lanes[1]!.recovery?.status!=='RECOVERED').length},diagnostics:issues};
 }
-/** Fixture-only actual kernel path. Exactly one zero-initial, zero-pulse case,
- * no participant approval and no locked inputs. The full registered runner is blocked. */
+/** Fixture-only actual kernel path. No participant approval or locked inputs. */
 export async function runConstructedEquilibrium(b:Binding,model:ValidatedParameters,reg:ValidatedRegressionCoefficients,fixed:ValidatedFixedDesign,sink:EvidenceSink,h:AnalysisHooks={}):Promise<CaseRow>{
- checkIdentity(b);require(isValidatedParameters(model)&&isValidatedRegressionCoefficients(reg)&&isValidatedFixedDesign(fixed)&&model.parameterSha256===b.identity.parameterSha256&&model.params.training.configSha256===b.identity.trainingConfigSha256&&reg.projectionSha256===b.regressionSha256&&fixed.rawSha256===b.fixedSha256,'Fixture artifact binding mismatch');
- const c=constructedPlan().find(x=>x.dataset==='PRIMARY'&&x.thetaDeg===0&&x.dNm===0&&x.capNm===12)!;
+ return runConstructedCase(constructedPlan().find(x=>x.dataset==='PRIMARY'&&x.thetaDeg===0&&x.dNm===0&&x.capNm===12)!.id,b,model,reg,fixed,sink,h);
+}
+/** Execute any registered constructed case, never caller-supplied physical rows. */
+export async function runConstructedCase(caseId:string,b:Binding,model:ValidatedParameters,reg:ValidatedRegressionCoefficients,fixed:ValidatedFixedDesign,sink:EvidenceSink,h:AnalysisHooks={}):Promise<CaseRow>{
+ b=freeze(structuredClone(b));checkIdentity(b);require(isValidatedParameters(model)&&isValidatedRegressionCoefficients(reg)&&isValidatedFixedDesign(fixed)&&model.parameterSha256===b.identity.parameterSha256&&model.params.training.configSha256===b.identity.trainingConfigSha256&&reg.projectionSha256===b.regressionSha256&&fixed.rawSha256===b.fixedSha256,'Fixture artifact binding mismatch');
+ const c=constructedPlan().find(x=>x.id===caseId);require(c,'Unknown constructed case');
  const p=must(createPlant(common(c).plant)),f=must(featuresFromPlant(p.config,5000)),all:Attempt[]=[];
  for(const sources of [AI_SOURCES.slice(0,4),AI_SOURCES.slice(4)]){
   const {antiWindup,...settings}=common(c);

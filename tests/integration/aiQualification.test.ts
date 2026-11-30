@@ -5,7 +5,7 @@ import {canonicalSha256,sha256} from '../../src/core/sha256.js';
 import {MODEL_JSON_LIMITS} from '../../src/core/strictJson.js';
 import {validateFixedDesign} from '../../src/control/fixedDesign.js';
 import {parseModelParameters,parseRegressionProjection} from '../../src/ai/artifact.js';
-import {AI_SOURCES,constructedPlan,commonConfigHash,predicates,constructedReport,requireRegisteredClosedLoop,runConstructedEquilibrium} from '../../src/qualification/ai.js';
+import {AI_SOURCES,constructedPlan,commonConfigHash,predicates,constructedReport,requireRegisteredClosedLoop,runConstructedEquilibrium,runConstructedCase} from '../../src/qualification/ai.js';
 import type {LaneRecord,Binding,Attempt} from '../../src/qualification/ai.js';
 const get=<T>(r:Result<T>):T=>{if(!r.ok)throw Error(r.detail);return r.value;};
 const sha=(v:unknown)=>get(canonicalSha256(v,MODEL_JSON_LIMITS));
@@ -65,5 +65,8 @@ describe('AI-T15 constructed closed-loop qualification',()=>{
   expect(row.checks.every(c=>c.status!=='FAIL')).toBe(true);
   expect(seen.slice(0,4).every(a=>a.config.lanes.length===4&&a.metrics.length===84)).toBe(true);expect(seen[4]?.metrics.length).toBe(63);
   expect(constructedReport(constructedPlan(),[row],b).outcome).toBe('FAIL');
+  expect(()=>constructedReport(constructedPlan(),[row],{...b,engineBuildId:'b'.repeat(64)})).toThrow();
+  const other=await runConstructedCase('PRIMARY-T05000-0001',b,m.value,reg.value,fixed,async()=>{}, {yieldTask:async()=>{}});
+  expect(other.caseId).toBe('PRIMARY-T05000-0001');expect(other.lanes.length).toBe(5);expect(constructedReport(constructedPlan(),[other],b).outcome).toBe('FAIL');
  },180000);
 });
