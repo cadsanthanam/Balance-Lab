@@ -138,14 +138,14 @@ jobs:
               assert hashlib.sha256(pathlib.Path(name).read_bytes()).hexdigest()==r['toolchain'][key]
           import csv
           manifest=list(csv.DictReader(pathlib.Path('docs/BL_FILE_BUILD_MANIFEST.csv').open()))
-          wave5a={'src/experiments/presets.ts','src/experiments/config.ts','src/analysis/windows.ts','src/analysis/quadrature.ts','src/analysis/timing.ts','src/analysis/metrics.ts','src/analysis/comparison.ts','src/evidence/csv.ts','src/evidence/schema.ts','src/evidence/package.ts','tests/unit/evidence.test.ts','tests/unit/experiments.test.ts','tests/unit/metrics.test.ts'}
+          wave5a={'src/experiments/presets.ts','src/experiments/config.ts','src/analysis/windows.ts','src/analysis/quadrature.ts','src/analysis/timing.ts','src/analysis/metrics.ts','src/analysis/comparison.ts','src/evidence/csv.ts','src/evidence/schema.ts','src/evidence/package.ts','tests/unit/evidence.test.ts','tests/unit/experiments.test.ts','tests/unit/metrics.test.ts','research/reference_metrics.py','research/tests/test_metrics.py'}
           assert wave5a <= {x['path'] for x in manifest if int(x['wave'])==5}
           expected={x['path'] for x in manifest if int(x['wave'])<=4} | wave5a
           actual=set(subprocess.check_output(['git','ls-files','-z']).decode().strip('\x00').split('\x00'))
           missing=expected-actual
           assert not actual-expected, sorted(actual-expected)
           assert missing=={'models/fixed-minimax.json'},sorted(missing)
-          pathlib.Path('evidence/wave4/scope.json').write_text(json.dumps({'candidateOnly':True,'scope':'Wave 4 + explicit Wave 5A–5D paths','gates':'OPEN','missing':sorted(missing),'tracked':len(actual)}))
+          pathlib.Path('evidence/wave4/scope.json').write_text(json.dumps({'candidateOnly':True,'scope':'Wave 4 + explicit Wave 5A–5E paths','gates':'OPEN','missing':sorted(missing),'tracked':len(actual)}))
           PY
       - name: Locked JavaScript installation
         id: jsinstall
@@ -175,8 +175,14 @@ jobs:
           python -m venv .venv
           .venv/bin/python -m pip install --require-hashes --only-binary=:all: -r research/requirements.lock.txt 2>&1 | tee evidence/wave4/python-install.txt
           .venv/bin/python -m pip check | tee evidence/wave4/pip-check.txt
-          PYTHONPATH=research .venv/bin/python -m pytest -q research/tests/test_reference.py 2>&1 | tee evidence/wave4/python-tests.txt
+          PYTHONPATH=research .venv/bin/python -m pytest -q research/tests/test_reference.py research/tests/test_metrics.py 2>&1 | tee evidence/wave4/python-tests.txt
           PYTHONPATH=research .venv/bin/python research/generate_reference.py --output evidence/wave4/regenerated-smoke.json
+      - name: Generate independent symbolic metric fixture and compare TypeScript
+        if: always() && steps.jsinstall.outcome == 'success'
+        run: |
+          set -euo pipefail
+          PYTHONPATH=research .venv/bin/python research/reference_metrics.py --output evidence/wave4/metric-oracle.json
+          BL_METRIC_ORACLE="$PWD/evidence/wave4/metric-oracle.json" npm test -- tests/unit/metrics.test.ts --reporter=verbose 2>&1 | tee evidence/wave4/metric-parity.txt
       - name: Preserve candidate and actual evidence
         if: always()
         run: |
