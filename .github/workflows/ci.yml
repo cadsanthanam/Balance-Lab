@@ -476,6 +476,18 @@ jobs:
           mkdir -p evidence/classical
           cd evidence/classical
           find . -type f ! -name evidence.sha256 -print0 | sort -z | xargs -0 sha256sum > evidence.sha256
+      - name: Archive shard accounting separately for aggregation
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: balance-lab-classical-rows-${{ matrix.period }}-${{ matrix.shard }}-${{ github.run_id }}
+          path: |
+            evidence/classical/plan.json
+            evidence/classical/rows.jsonl
+            evidence/classical/report.json
+            evidence/classical/commit.txt
+          retention-days: 14
+          if-no-files-found: error
       - name: Archive actual shard rows and traces
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
@@ -558,6 +570,13 @@ jobs:
           if(rows.length!==4*plan.length+diag.length||stopped||rows.some(r=>r.dataset==='PRIMARY'||r.dataset==='COVERAGE'?!determinate(r):r.execution!=='TERMINATED'||r.analysisStatus!=='COMPLETE'))process.exitCode=2;
           JS
           timeout --signal=TERM --kill-after=2m 150m node .qualification-build/run.mjs 2>&1 | tee "$BENCHMARK_DIR/run.txt"
+      - name: Hash supplementary evidence
+        if: always()
+        run: |
+          set -euo pipefail
+          mkdir -p evidence/classical-diagnostics
+          cd evidence/classical-diagnostics
+          find . -type f ! -name evidence.sha256 -print0 | sort -z | xargs -0 sha256sum > evidence.sha256
       - name: Archive supplementary evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
@@ -565,3 +584,65 @@ jobs:
           name: balance-lab-classical-diagnostics-${{ github.run_id }}
           path: evidence/classical-diagnostics/
           retention-days: 7
+
+  wave5f-aggregate:
+    needs: [wave5f-classical, wave5f-diagnostics]
+    if: always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'wave5f/classical-qualification'
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22.23.5'
+          package-manager-cache: false
+      - name: Aggregate raw registered rows, never promote an incomplete population
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_id }}
+          MAIN_JOB_RESULT: ${{ needs.wave5f-classical.result }}
+          DIAGNOSTIC_JOB_RESULT: ${{ needs.wave5f-diagnostics.result }}
+        run: |
+          set -euo pipefail
+          mkdir -p evidence/classical-aggregate/rows
+          npm ci --ignore-scripts --strict-peer-deps --engine-strict --no-audit --no-fund
+          ./node_modules/.bin/tsc --noEmit false --outDir .qualification-build
+          gh run download "$RUN_ID" --pattern "balance-lab-classical-rows-*-$RUN_ID" --dir evidence/classical-aggregate/rows || true
+          git rev-parse HEAD > evidence/classical-aggregate/commit.txt
+          cat > .qualification-build/aggregate.mjs <<'JS'
+          import fs from 'node:fs';
+          import {createHash} from 'node:crypto';
+          import {validateFixedDesign} from './src/control/fixedDesign.js';
+          import {cases,PERIODS} from './src/qualification/scenarios.js';
+          import {makeIdentity} from './src/qualification/classical.js';
+          import {classicalReport} from './src/qualification/report.js';
+          const dir='evidence/classical-aggregate',artifact=fs.readFileSync('models/fixed-minimax.json');
+          const fixed=validateFixedDesign(artifact);if(!fixed.ok)throw Error(fixed.detail);
+          const identity=makeIdentity(createHash('sha256').update(fs.readFileSync(dir+'/commit.txt')).digest('hex'),createHash('sha256').update(artifact).digest('hex'),fixed.value);
+          const found=fs.readdirSync(dir+'/rows'),rows=[],issues=[];
+          const expected=PERIODS.flatMap(t=>[0,1,2,3,4].map(s=>'balance-lab-classical-rows-'+t+'-'+s+'-'+process.env.RUN_ID));
+          for(const name of expected){
+            if(!found.includes(name)){issues.push('Missing shard '+name);continue;}
+            const f=dir+'/rows/'+name+'/rows.jsonl';
+            if(!fs.existsSync(f)){issues.push('Missing rows '+name);continue;}
+            for(const line of fs.readFileSync(f,'utf8').split('\n').filter(Boolean))rows.push(JSON.parse(line));
+          }
+          for(const name of found)if(!expected.includes(name))issues.push('Unexpected shard '+name);
+          const report=classicalReport(cases(),rows,identity);
+          const fullCampaignPass=report.pass&&issues.length===0&&process.env.MAIN_JOB_RESULT==='success'&&process.env.DIAGNOSTIC_JOB_RESULT==='success';
+          fs.writeFileSync(dir+'/aggregate.json',JSON.stringify({...report,shardIssues:issues,diagnosticJob:process.env.DIAGNOSTIC_JOB_RESULT,fullCampaignPass,independentNonlinearFullPopulationVerified:false,priorWave4FailuresOpen:true,releaseAuthorized:false}));
+          if(!fullCampaignPass)process.exitCode=2;
+          JS
+          node .qualification-build/aggregate.mjs
+      - name: Upload aggregate report and accounting rows
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: balance-lab-classical-aggregate-${{ github.run_id }}
+          path: evidence/classical-aggregate/
+          retention-days: 30
