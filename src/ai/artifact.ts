@@ -106,10 +106,18 @@ export function parseModelManifest(bytes:unknown,expectedSha256:string,parameter
  * request input or a participant toggle. No approved model exists in Wave 6C.
  * Until that integration is reviewed, this entry point cannot grant approval.
  */
+type ReleaseBinding=Readonly<{parameterSha256:string;manifestSha256:string;candidateSourceDigest:string;candidateIdentity:string;decisionId:string;evidenceDigest:string}>;
+/** Empty until the trusted build-generation stage verifies actual owner decision
+ * and every referenced report. No public API to install or modify bindings. */
+const RELEASE_BINDINGS:readonly ReleaseBinding[]=Object.freeze([]);
 export function admitApprovedModel(model:unknown):ArtifactResult<ValidatedModel>{
  if(!isValidatedModel(model))return {ok:false,reason:'ARTIFACT_INVALID',detail:'Unvalidated model handle'};
- // Even a structurally correct APPROVED manifest is not proof of owner approval.
- return {ok:false,reason:'ARTIFACT_NOT_APPROVED',detail:'No trusted approved build binding installed'};
+ const m=model.manifest;
+ const binding=RELEASE_BINDINGS.find(b=>b.parameterSha256===model.parameters.parameterSha256&&b.manifestSha256===model.manifestSha256&&
+  b.candidateSourceDigest===m.candidateSourceDigest&&b.candidateIdentity===m.candidateIdentity&&b.decisionId===m.approvalDecisionId&&b.evidenceDigest===m.approval?.evidenceDigest);
+ if(!binding||m.qualificationStage!=='APPROVED'||m.approvalStatus!=='APPROVED'||!m.approval||m.failure!==null)
+  return {ok:false,reason:'ARTIFACT_NOT_APPROVED',detail:'No matching trusted approved build binding'};
+ approvedHandles.add(model);return Object.freeze({ok:true,value:model});
 }
 
 /** Bounded diagnostic coefficient projection, NOT the unresolved F090 wire

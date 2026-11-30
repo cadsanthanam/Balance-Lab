@@ -3,8 +3,8 @@ import type {Gains,PlantDefinition,PreflightReport,MLRejectReason,StabilityRepor
 import {featuresFromPlant,validatedFeaturePlant} from './features.js';
 import type {FeatureIdentity} from './features.js';
 import {admitApprovedModel} from './artifact.js';
-import type {ArtifactResult,ValidatedModel,ValidatedParameters} from './artifact.js';
-import {inferModel} from './inference.js';
+import type {ArtifactResult,ValidatedModel,ValidatedParameters,ValidatedRegressionCoefficients} from './artifact.js';
+import {inferModel,inferRegression} from './inference.js';
 import {analyzeStability} from '../control/stability.js';
 type Diagnostic=Readonly<{reason:MLRejectReason|null;detail:string|null;stability:StabilityReport|null}>;
 /** No resolved gain or execution authority is returned by this diagnostic. */
@@ -25,6 +25,12 @@ export function checkPredictedGains(plant:PlantDefinition,gains:Gains):Diagnosti
  */
 export function evaluateLearnedPrediction(model:ValidatedParameters,plant:PlantDefinition,f:FeatureIdentity):Readonly<Diagnostic & {predictedGains:Gains|null}>{
  const v=inferModel(model,f.pair[0],f.pair[1]);
+ if(!v.ok)return Object.freeze({reason:'INFERENCE_NONFINITE',detail:v.detail,stability:null,predictedGains:null});
+ return Object.freeze({...checkPredictedGains(plant,v.value),predictedGains:v.value});
+}
+/** The non-neural comparator shares local admissibility but no public resolver. */
+export function evaluateRegressionPrediction(model:ValidatedRegressionCoefficients,plant:PlantDefinition,f:FeatureIdentity):Readonly<Diagnostic & {predictedGains:Gains|null}>{
+ const v=inferRegression(model,f.pair[0],f.pair[1]);
  if(!v.ok)return Object.freeze({reason:'INFERENCE_NONFINITE',detail:v.detail,stability:null,predictedGains:null});
  return Object.freeze({...checkPredictedGains(plant,v.value),predictedGains:v.value});
 }

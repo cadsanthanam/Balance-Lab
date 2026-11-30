@@ -42,7 +42,7 @@ describe('AI-T10/T11 exact feature contract',()=>{
 import {parseModelParameters,parseModelManifest,parseRegressionProjection,admitApprovedModel,isApprovedModel,isValidatedParameters} from '../../src/ai/artifact.js';
 import type {ArtifactResult,ValidatedParameters} from '../../src/ai/artifact.js';
 import {inferModel,inferRegression} from '../../src/ai/inference.js';
-import {checkPredictedGains,evaluateLearnedPrediction,resolveLearnedGain} from '../../src/ai/gainResolver.js';
+import {checkPredictedGains,evaluateLearnedPrediction,evaluateRegressionPrediction,resolveLearnedGain} from '../../src/ai/gainResolver.js';
 import {sha256,canonicalSha256} from '../../src/core/sha256.js';
 import {MODEL_JSON_LIMITS} from '../../src/core/strictJson.js';
 import {createPlant} from '../../src/physics/plant.js';
@@ -179,6 +179,8 @@ describe('AI artifact admission and deterministic numeric fixtures',()=>{
   const p=unwrap(parseRegressionProjection(b,sha256(b)));const m=.713,h=.573,u=m*h,v=u*h;
   expect(get(inferRegression(p,m,h))).toEqual({kp:10+2*u-.5*v,ki:4-u+3*v,kd:2+.5*u+2*v});
   expect(get(inferRegression(p,0,.6))).toEqual({kp:10,ki:4,kd:2});
+  const actualPlant=get(createPlant(plant(0,.6))),features=get(featuresFromPlant(actualPlant.config,5000));
+  expect(evaluateRegressionPrediction(p,actualPlant,features)).toMatchObject({reason:null,predictedGains:{kp:10,ki:4,kd:2}});
   expect(Object.isFrozen(p.weights[0])).toBe(true);expect(inferRegression({...p},m,h).ok).toBe(false);
   const bad=encode({...f,extra:0});expect(parseRegressionProjection(bad,sha256(bad)).ok).toBe(false);
   expect(resolveLearnedGain('BL.GAIN.SIMPLE_REGRESSION.1',get(createPlant(plant(m,h))),5000,null).mlReason).toBe('ARTIFACT_INCOMPATIBLE');
