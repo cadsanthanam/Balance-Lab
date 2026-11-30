@@ -44,8 +44,14 @@ function absoluteIntegrals(c:Cubic,o:Overlap,weight:(q:number)=>number,weightBou
  const sum=new NeumaierSum();let bound=0;
  for(const root of roots.roots){
   if(!root.exact&&(root.loQ<=o.qL||root.hiQ>=o.qR))throw Error('Root enclosure overlaps absolute-integral boundary');
-  const width=nextUp(o.trialDtS*nextUp(root.hiQ-root.loQ));
-  bound=nextUp(bound+nextUp(2*width*nextUp(polynomialBound(c)*weightBound)));
+  // Existence of a certified zero inside this enclosure gives a local
+  // Lipschitz bound on |p|, tighter than the global coefficient norm.
+  // All positive arithmetic used for the uncertainty bound rounds outward.
+  const widthQ=nextUp(root.hiQ-root.loQ);
+  const width=nextUp(o.trialDtS*widthQ);
+  const slope=nextUp(nextUp(Math.abs(c[1])+nextUp(2*Math.abs(c[2])))+nextUp(3*Math.abs(c[3])));
+  const integrandBound=nextUp(Math.min(polynomialBound(c),nextUp(slope*widthQ))*nextUp(weightBound));
+  bound=nextUp(bound+nextUp(nextUp(2*width)*integrandBound));
  }
  for(let j=1;j<cuts.length;j++)sum.add(get(gauss4(o.trialDtS,cuts[j-1]!,cuts[j]!,q=>Math.abs(evaluateCubic(c,q))*weight(q))));
  return {value:sum.value(),bound};

@@ -211,11 +211,11 @@ type OracleRow={status:string;value:number|null};
 type OracleCase={name:string;segments:Segment[];commands:{t0:number;t1:number;raw:number;applied:number;clipped:boolean;at_limit:boolean}[];start:number;end:number;kind:'INITIAL'|'POST';state:State|null;mp:number;height:number;metrics:Record<string,OracleRow>;timing:{status:string;valueS:number|null}|null};
 const metricOracle=metricFixture as unknown as {schema:string;sourceSha256:string;cases:OracleCase[]};
 describe.skipIf(metricOracle.schema!=='BL.METRIC.ORACLE.CANDIDATE.1')('Independent symbolic Python metric parity',()=>{
- it('all generated metric and timing rows match the independent oracle',async()=>{
-  const data=metricOracle;
-  expect(data.schema).toBe('BL.METRIC.ORACLE.CANDIDATE.1');expect(data.sourceSha256).toMatch(/^[0-9a-f]{64}$/);expect(data.cases).toHaveLength(15);
-  let compared=0;
-  for(const c of data.cases){
+ it('generated fixture has exact case count and identity',()=>{
+  expect(metricOracle.schema).toBe('BL.METRIC.ORACLE.CANDIDATE.1');expect(metricOracle.sourceSha256).toMatch(/^[0-9a-f]{64}$/);expect(metricOracle.cases).toHaveLength(15);
+  expect(new Set(metricOracle.cases.map(c=>c.name)).size).toBe(15);
+ });
+ for(const c of (metricOracle.schema==='BL.METRIC.ORACLE.CANDIDATE.1'?metricOracle.cases:[]))it(c.name,async()=>{
    const cmds=c.commands.map(x=>{const v=command(x.t1,x.raw,x.applied);return {...v,t0S:x.t0,transaction:{...v.transaction,clipped:x.clipped,atLimit:x.at_limit}};});
    const p=get(createPlant({modelId:'BL.PENDULUM.FIXED_PIVOT.1',modelVersion:'1.0.0',mpKg:c.mp,hM:c.height}));
    const stateAt=(t:number):State=>{
@@ -228,13 +228,10 @@ describe.skipIf(metricOracle.schema!=='BL.METRIC.ORACLE.CANDIDATE.1')('Independe
     const expected=c.metrics[id]!,actual=result.get(id);expect(actual?.status,c.name+' '+id+' '+actual?.diagnostic).toBe(expected.status);
     if(expected.value===null)expect(actual?.value,c.name+' '+id).toBeNull();
     else expect(Math.abs(actual!.value!-expected.value),c.name+' '+id).toBeLessThanOrEqual(Math.max(1e-9,1e-8*Math.abs(expected.value)));
-    compared++;
    }
    if(c.timing){const t=analyzeTimingSegments(c.segments,makeWindow(c.kind,c.start,c.end));expect(t.status,c.name+' timing '+t.diagnostic).toBe(c.timing.status);
     if(c.timing.valueS===null)expect(t.valueS).toBeNull();else expect(Math.abs(t.valueS!-c.timing.valueS),c.name+' timing').toBeLessThanOrEqual(1e-8);
    }
    console.info('BL_METRIC_ORACLE_CASE '+JSON.stringify({name:c.name,metrics:21,timing:c.timing?.status??null}));
-  }
-  expect(compared).toBe(315);
  },120000);
 });
