@@ -45,7 +45,7 @@ function resolve(spec:Spec,p:ResolvedExperiment['plantDefinition'],tsUs:number,f
   return Object.freeze({sourceId:spec.sourceId,gains:d.gains,targetId:'BL.GAIN.ZOH_PP.1',targetVersion:'1.0.0',designMpKg:.4,designHM:.6,designScale:1,designArtifactSha256:null,modelArtifactSha256:null,admissibility:'ACCEPTED'});
  }
  if(spec.sourceId==='BL.GAIN.SIMPLE_REGRESSION.1'||spec.sourceId==='BL.GAIN.ML.1')throw Error('Learned source excluded from classical campaign');
- return get(resolveClassicalGain(spec,p,tsUs,fixed));
+ return get(resolveClassicalGain(spec as GainSpec,p,tsUs,fixed));
 }
 async function execute(caseId:string,dataset:BenchmarkRow['dataset'],config:InternalConfig,identity:BenchmarkIdentity,fixed:ValidatedFixedDesign,sink:EvidenceSink,h:AnalysisHooks):Promise<readonly BenchmarkRow[]>{
  if(!isValidatedFixedDesign(fixed)||fixed.rawSha256!==identity.designSha256)throw Error('Fixed artifact binding mismatch');
@@ -78,6 +78,6 @@ export function runClassicalCase(c:Case,identity:BenchmarkIdentity,fixed:Validat
  return execute(c.id,c.dataset,mainConfig(c),identity,fixed,sink,h);
 }
 export function runDiagnostic(d:Diagnostic,identity:BenchmarkIdentity,fixed:ValidatedFixedDesign,sink:EvidenceSink,h:AnalysisHooks={}):Promise<readonly BenchmarkRow[]>{
- const config:InternalConfig=Object.freeze({...d.config,comparisonFactor:'GAIN_SOURCE',lanes:Object.freeze([{laneId:'lane-1',gainSpec:d.gainSpec,antiWindup:d.mode}])});
+ const config:InternalConfig=Object.freeze({...d.config,comparisonFactor:'GAIN_SOURCE',lanes:Object.freeze([{laneId:'lane-1' as const,gainSpec:d.gainSpec,antiWindup:d.mode}])});
  return execute(d.id,d.dataset,config,identity,fixed,sink,h);
 }
