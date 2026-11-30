@@ -70,13 +70,13 @@ function singleton(x:State):Map<MetricId,Value>{
  const out=new Map<MetricId,Value>();for(const id of IDs)out.set(id,zeroIntegrals.has(id)?valid(0):unavailable('Zero-duration window or no executed command','UNAVAILABLE'));
  out.set('peak_angle',valid(Math.abs(x[0])));out.set('final_angle',valid(x[0]));out.set('final_rate',valid(x[1]));return out;
 }
-/** Pure numerical adapter. Public callers must use analyzeTrace, which enforces trace admission. */
-export async function computeWindow(input:MetricInput,w:Window,h:AnalysisHooks={}):Promise<Result<ReadonlyMap<MetricId,Value>>>{
+type WindowComputation=Readonly<{values:ReadonlyMap<MetricId,Value>;band:BandAccumulator|null;bandError:string|null}>;
+async function computeWindowInternal(input:MetricInput,w:Window,h:AnalysisHooks={}):Promise<Result<WindowComputation>>{
  try{
   cancellation(h);
   if(!Number.isFinite(w.durationS)||w.durationS!==w.endS-w.startS||w.startS<0||w.endS>8||w.durationS<0)return fail('Invalid window');
   const a=input.stateAt(w.startS),b=input.stateAt(w.endS);
-  if(w.durationS===0)return {ok:true,value:singleton(b)};
+  if(w.durationS===0)return {ok:true,value:{values:singleton(b),band:null,bandError:null}};
   if(input.commands.length>1600)return fail('Command capacity exceeded');
   const sums={iae:new Total(),ise:new Total(),itae:new Total(),omega:new Total(),wa:new Total(),absWa:new Total(),wd:new Total(),torque:new Total(),clip:new Total(),limit:new Total()};
   const band=new BandAccumulator(),duration=new NeumaierSum(),cmdDuration=new NeumaierSum();
@@ -126,8 +126,12 @@ export async function computeWindow(input:MetricInput,w:Window,h:AnalysisHooks={
    ['actuator_work_signed',wa],['actuator_work_absolute',sums.absWa.finish(true)],['disturbance_work_signed',wd],['damping_loss',loss],
    ['energy_balance_residual',derived([wa,wd,loss],()=>((get(energy(input.plant,b)).totalJ-get(energy(input.plant,a)).totalJ)-wa.value!)-wd.value!+loss.value!)]
   ]);
-  return {ok:true,value:out};
+  return {ok:true,value:{values:out,band,bandError}};
  }catch(e){if(e instanceof Interrupted)return {ok:false,code:'CANCELLED',detail:e.message,field:null};return fail(msg(e));}
+}
+/** Pure mathematical fixture adapter. Public evidence uses analyzeTrace. */
+export async function computeWindow(input:MetricInput,w:Window,h:AnalysisHooks={}):Promise<Result<ReadonlyMap<MetricId,Value>>>{
+ const r=await computeWindowInternal(input,w,h);return r.ok?{ok:true,value:r.value.values}:r;
 }
 export type LaneAnalysis=Readonly<{metrics:readonly MetricValue[];initialSettling:TimingOutcome|null;recovery:TimingOutcome|null;analysisStatus:AnalysisStatus;analysisDiagnostic:string|null}>;
 function rows(d:WindowDecision,values:ReadonlyMap<MetricId,Value>|null,diagnostic?:string):MetricValue[]{
@@ -144,18 +148,22 @@ export async function analyzeTrace(trace:TraceStore|null,selected:readonly (Trac
   const commands:CommandInterval[]=[];for(let j=0;j<trace.counts.commandCount;j+=100)commands.push(...get(pageCommands(trace,j,100)).records);
   const segments=()=>({*[Symbol.iterator](){for(let j=0;j<trace.counts.segmentCount;j++)yield get(readSegment(trace,j));}});
   const input=():MetricInput=>({plant:trace.header.resolvedExperiment.plantDefinition,segments:segments(),commands,stateAt:t=>get(sampleAt(trace,t)).state});
-  const cache=new Map<string,ReadonlyMap<MetricId,Value>>(),metrics:MetricValue[]=[];
-  for(const d of numericWindows(trace,selected)){
+  const cache=new Map<string,WindowComputation>(),metrics:MetricValue[]=[];
+  const admittedSelection=selected.map(t=>t!==null&&sampleAt(t,0).ok?t:null);
+  for(const d of numericWindows(trace,admittedSelection)){
    cancellation(h);if(d.status!=='VALID'||!d.window){metrics.push(...rows(d,null));continue;}
    const key=d.window.startS+':'+d.window.endS;let v=cache.get(key);
-   if(!v){const r=await computeWindow(input(),d.window,h);if(!r.ok){if(r.code==='CANCELLED')return incomplete(r.detail);metrics.push(...rows(d,null,r.detail));continue;}v=r.value;cache.set(key,v);}
-   metrics.push(...rows(d,v));
+   if(!v){const r=await computeWindowInternal(input(),d.window,h);if(!r.ok){if(r.code==='CANCELLED')return incomplete(r.detail);metrics.push(...rows(d,null,r.detail));continue;}v=r.value;cache.set(key,v);}
+   metrics.push(...rows(d,v.values));
   }
   const eligibility=timingEligibility(trace);
   async function timing(id:'INITIAL'|'POST'):Promise<TimingOutcome>{
    const e=id==='INITIAL'?eligibility.initial:eligibility.recovery;
    if(e.status!=='ELIGIBLE')return get(unavailableTiming(id,e));
-   const w=e.window!;const acc=new BandAccumulator();let cursor=w.startS,n=0;
+   const w=e.window!;
+   const cached=cache.get(w.startS+':'+w.endS);
+   if(cached){if(cached.bandError)return Object.freeze({status:'ANALYSIS_UNAVAILABLE',valueS:null,windowId:id,window:w,diagnostic:cached.bandError});if(cached.band)return cached.band.timing(w);}
+   const acc=new BandAccumulator();let cursor=w.startS,n=0;
    try{for(const s of segments()){
     cancellation(h);if(++n%128===0){await(h.yieldTask??task)();cancellation(h);}
     const o=get(acceptedOverlap(s,w));if(!o)continue;if(o.leftS!==cursor)throw Error('Timing coverage gap');

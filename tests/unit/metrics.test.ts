@@ -166,3 +166,39 @@ describe('Retained certificate partition budgets',()=>{
   expect(compareRootToDwell(a,0,1,.7071067+.5,.5)).toBe(1);
  });
 });
+
+
+import {analyzeTrace} from '../../src/analysis/metrics.js';
+import {commitDraft} from '../../src/experiments/config.js';
+import {runLane} from '../../src/runtime/runLane.js';
+import {analyzeStability} from '../../src/control/stability.js';
+import type {ResolvedGain} from '../../src/core/contracts.js';
+function runtimeHeader(angle:number,d:number):RunHeader{
+ const h=policy('HORIZON_REACHED',8,d).header;
+ const gains={kp:0,ki:0,kd:0};
+ const config=get(commitDraft({...h.resolvedExperiment.config,theta0Rad:angle,tsUs:50000,lanes:[{laneId:'lane-1',gainSpec:{sourceId:'BL.GAIN.MANUAL.1',gains},antiWindup:'CONDITIONAL'}]}));
+ const p=get(createPlant(config.plant));
+ const gain:ResolvedGain={sourceId:'BL.GAIN.MANUAL.1',gains,targetId:null,targetVersion:null,designMpKg:null,designHM:null,designScale:null,designArtifactSha256:null,modelArtifactSha256:null,admissibility:'ACCEPTED'};
+ return {...h,resolvedExperiment:{...h.resolvedExperiment,config,plantDefinition:p,resolvedLanes:[{laneId:'lane-1',gain,antiWindup:'CONDITIONAL',stability:get(analyzeStability(p,gains,50000))}]}};
+}
+describe('Analysis over admitted closed-loop traces',()=>{
+ it('full exact equilibrium preserves local instability and completes all eligible metrics',async()=>{
+  const run=await runLane(runtimeHeader(0,0));expect(run.terminalReason).toBe('HORIZON_REACHED');
+  const trace=run.trace;if(!trace)throw Error(run.executionDiagnostic??'No equilibrium trace');
+  const a=await analyzeTrace(trace,[trace]);expect(a.analysisStatus,a.analysisDiagnostic??'').toBe('COMPLETE');
+  expect(a.metrics).toHaveLength(63);
+  expect(a.initialSettling).toMatchObject({status:'SETTLED',valueS:0});expect(a.recovery?.status).toBe('NOT_APPLICABLE');
+  for(const m of a.metrics.filter(m=>m.windowId==='O'||m.windowId==='F')){
+   expect(m.status,m.id+' '+m.diagnostic).toBe('VALID');expect(m.value).toBe(m.id==='band_time_fraction'?1:0);
+  }
+ },120000);
+ it('physical tilt retains observed metrics but censors F and recovery',async()=>{
+  const run=await runLane(runtimeHeader(25*Math.PI/180,1));expect(run.terminalReason).toBe('TILT_LIMIT');
+  const trace=run.trace;if(!trace)throw Error(run.executionDiagnostic??'No tilt trace');
+  const a=await analyzeTrace(trace,[trace]);expect(a.initialSettling?.status).toBe('CENSORED');expect(a.recovery?.status).toBe('CENSORED');
+  expect(a.metrics.filter(m=>m.windowId==='F'||m.windowId==='POST').every(m=>m.status==='CENSORED'&&m.value===null)).toBe(true);
+  expect(a.metrics.find(m=>m.windowId==='O'&&m.id==='final_angle')?.value).toBeCloseTo(Math.PI/2,8);
+  const stopped=await analyzeTrace(trace,[trace],{cancelled:()=>true});
+  expect(stopped.analysisStatus).toBe('INCOMPLETE');expect(stopped.metrics).toEqual([]);
+ },60000);
+});
