@@ -142,12 +142,14 @@ jobs:
           assert wave5a <= {x['path'] for x in manifest if int(x['wave'])==5}
           wave6a={'research/dataset.py','src/ai/features.ts','research/tests/test_learning.py','tests/unit/ai.test.ts','research/train_model.py','src/ai/artifact.ts','src/ai/inference.ts','src/ai/gainResolver.ts','research/qualify_model.py','.github/workflows/qualify.yml','src/qualification/ai.ts','tests/integration/aiQualification.test.ts'}
           assert wave6a <= {x['path'] for x in manifest if int(x['wave'])==6}
-          expected={x['path'] for x in manifest if int(x['wave'])<=4} | wave5a | wave6a
+          wave7a={'src/experiments/assemble.ts','src/workers/protocol.ts','tests/integration/worker.test.ts'}
+          assert wave7a <= {x['path'] for x in manifest if int(x['wave'])==7}
+          expected={x['path'] for x in manifest if int(x['wave'])<=4} | wave5a | wave6a | wave7a
           actual=set(subprocess.check_output(['git','ls-files','-z']).decode().strip('\x00').split('\x00'))
           missing=expected-actual
           assert not actual-expected, sorted(actual-expected)
           assert not missing,sorted(missing)
-          pathlib.Path('evidence/wave4/scope.json').write_text(json.dumps({'candidateOnly':True,'scope':'Wave 4 + Wave 5 + explicit Wave 6A–6E paths','gates':'OPEN','missing':sorted(missing),'tracked':len(actual)}))
+          pathlib.Path('evidence/wave4/scope.json').write_text(json.dumps({'candidateOnly':True,'scope':'Wave 4 + Wave 5 + explicit Wave 6A–6E and Wave 7A paths','gates':'OPEN','missing':sorted(missing),'tracked':len(actual)}))
           PY
       - name: Locked JavaScript installation
         id: jsinstall

@@ -1,0 +1,111 @@
+/** Initial Wave 7A service tests; actual Worker/message transfer tests follow F100/F101. */
+import {describe,it,expect} from 'vitest';
+import type {ExperimentConfig,RunBinding,Result,WorkerEnvelope,Progress} from '../../src/core/contracts.js';
+import {makePreset} from '../../src/experiments/presets.js';
+import {commitDraft} from '../../src/experiments/config.js';
+import {assemble,preflight} from '../../src/experiments/assemble.js';
+import type {AssemblyContext} from '../../src/experiments/assemble.js';
+import {runHash,decodeInput,readCorrelation,correlateResponse,evidenceOperationHash,importHash} from '../../src/workers/protocol.js';
+import {sha256,canonicalSha256} from '../../src/core/sha256.js';
+import {MODEL_JSON_LIMITS} from '../../src/core/strictJson.js';
+import {analyzeTrace} from '../../src/analysis/metrics.js';
+import {sampleAt} from '../../src/runtime/traceStore.js';
+function get<T>(r:Result<T>):T{if(!r.ok)throw Error(r.detail);return r.value;}
+const h='a'.repeat(64),other='b'.repeat(64);
+const ctx:AssemblyContext=Object.freeze({engineBuildId:h,artifactManifestSha256:other,fixed:null,model:null});
+const base=get(makePreset('EXP-02'));
+const manual=(kp:number)=>({sourceId:'BL.GAIN.MANUAL.1' as const,gains:{kp,ki:0,kd:0}});
+const schedule={sourceId:'BL.GAIN.SCHEDULED.1' as const};
+const config=(c:Partial<ExperimentConfig>={})=>get(commitDraft({...base,theta0Rad:0,disturbanceNm:0,hmaxUs:1000,lanes:[{laneId:'lane-1',gainSpec:schedule,antiWindup:'CONDITIONAL'}],...c}));
+const binding=(c=config()):RunBinding=>({config:c,engineBuildId:h,artifactManifestSha256:other});
+const envelope=(type:string,payload:unknown,requestHash=get(runHash(binding())),requestId='op-1',workerGeneration=1):WorkerEnvelope<string,unknown>=>({type,payload,requestId,requestHash,workerGeneration,protocolVersion:'1.0.0'});
+const macro=()=>new Promise<void>(r=>setTimeout(r,0));
+const fast=async()=>{}; // arithmetic diagnostics only; cancellation tests use actual macrotasks.
+describe('Wave 7A atomic assembly',()=>{
+ it('preview and start share exact canonical identity; no trajectory allocation during preview',async()=>{
+  const b=binding(),d=get(runHash(b)),p=get(await preflight(b,d,ctx));
+  expect(p.preflightReports[0]?.preflight.status).toBe('ACCEPTED');expect(p.resolvedExperiment).not.toBeNull();
+  expect(p.reproductionHash).toBe(get(canonicalSha256(p.resolvedExperiment,MODEL_JSON_LIMITS)));
+  expect(Object.isFrozen(p.config.lanes)).toBe(true);expect(Object.isFrozen(p.resolvedExperiment?.resolvedLanes)).toBe(true);
+  expect((await preflight(b,other,ctx)).ok).toBe(false);expect((await preflight({...b,engineBuildId:other},d,ctx)).ok).toBe(false);
+  expect((await preflight({...b,config:{...b.config,overrides:[]}},d,ctx)).ok).toBe(false);
+ });
+ it('unavailable learned lane rejects the entire valid comparison, retains all decisions',async()=>{
+  const b=binding(config({lanes:[{laneId:'lane-1',gainSpec:{sourceId:'BL.GAIN.ML.1'},antiWindup:'CONDITIONAL'},{laneId:'lane-2',gainSpec:schedule,antiWindup:'CONDITIONAL'}]}));
+  const p=get(await assemble('reject',b,get(runHash(b)),ctx,{yieldTask:fast}));
+  expect(p.type).toBe('RESULT');expect(p.result.comparisonStatus).toBe('REJECTED');expect(p.result.reproductionHash).toBeNull();
+  expect(p.result.lanes.map(l=>l.preflight.status)).toEqual(['REJECTED','ACCEPTED']);expect(p.result.lanes[0]?.preflight.mlReason).toBe('ARTIFACT_INVALID');
+  expect(p.result.lanes.every(l=>l.trace===null&&l.terminalReason===null&&l.metrics.length===0&&l.executionStatus==='NOT_EXECUTED'&&l.analysisStatus==='NOT_APPLICABLE')).toBe(true);
+ });
+ it('manual unstable source is admitted without substituting gains; physical tilt does not stop the next lane',async()=>{
+  const c=config({theta0Rad:25*Math.PI/180,capNm:2,comparisonFactor:'MANUAL_GAINS',lanes:[{laneId:'lane-1',gainSpec:manual(0),antiWindup:'CONDITIONAL'},{laneId:'lane-2',gainSpec:manual(.1),antiWindup:'CONDITIONAL'}]});
+  const b=binding(c),d=get(runHash(b)),p=get(await assemble('tilt',b,d,ctx,{yieldTask:fast}));
+  expect(p.result.comparisonStatus).toBe('COMPLETE');expect(p.result.lanes.map(l=>l.terminalReason)).toEqual(['TILT_LIMIT','TILT_LIMIT']);
+  expect(p.result.lanes[0]?.stability?.discrete.status).toBe('UNSTABLE');expect(p.result.lanes[0]?.preflight.resolvedGain?.gains.kp).toBe(0);
+  const t=p.result.lanes[0]?.trace;expect(t?.header.requestHash).toBe(d);expect(t?.header.reproductionHash).toBe(p.result.reproductionHash);
+  if(!t)throw Error('missing tilt trace');expect(get(sampleAt(t,t.terminal.tS)).ended).toBe(true);
+  expect(p.result.lanes.every(l=>l.metrics.filter(m=>m.windowId==='C').length===21)).toBe(true);
+ },180000);
+ it('actual macrotask cancellation during preflight does not invent evidence',async()=>{
+  const b=binding();let flag=false;setTimeout(()=>{flag=true;},0);
+  const p=await assemble('cancel-preflight',b,get(runHash(b)),ctx,{cancelled:()=>flag});expect(p).toMatchObject({ok:false,code:'CANCELLED'});
+ });
+ it('actual queued cancellation retains accepted prefix and stops later lanes',async()=>{
+  const b=binding(config({comparisonFactor:'MANUAL_GAINS',lanes:[{laneId:'lane-1',gainSpec:manual(0),antiWindup:'CONDITIONAL'},{laneId:'lane-2',gainSpec:manual(.1),antiWindup:'CONDITIONAL'}]}));
+  let flag=false,queued=false;const progress:Progress[]=[];
+  const p=get(await assemble('cancel',b,get(runHash(b)),ctx,{cancelled:()=>flag,yieldTask:macro,onProgress:x=>{progress.push(x);if(!queued&&x.phase==='SIMULATE'){queued=true;setTimeout(()=>{flag=true;},0);}}}));
+  expect(queued).toBe(true);expect(p.type).toBe('CANCELLED');expect(p.result.comparisonStatus).toBe('INCOMPLETE');
+  expect(p.result.lanes[0]?.terminalReason).toBe('CANCELLED');expect(p.result.lanes[0]?.trace).not.toBeNull();expect(p.result.lanes[1]?.executionStatus).toBe('NOT_EXECUTED');expect(p.result.lanes[1]?.trace).toBeNull();expect(p.result.analysisStatus).toBe('NOT_RUN');expect(progress.every(x=>x.completedLanes<=x.totalLanes)).toBe(true);
+ },180000);
+ it('equilibrium horizon completes with exact zero RMS',async()=>{
+  const b=binding(),p=get(await assemble('equilibrium',b,get(runHash(b)),ctx,{yieldTask:fast}));const l=p.result.lanes[0]!;
+  expect(p.type).toBe('RESULT');expect(l.terminalReason).toBe('HORIZON_REACHED');expect(l.analysisStatus).toBe('COMPLETE');expect(l.metrics.length).toBe(63);expect(l.metrics.find(m=>m.id==='rms_angle'&&m.windowId==='F')?.value).toBe(0);
+ },180000);
+ it('interruption of later analysis preserves established rows and physical horizon',async()=>{
+  const b=binding(config({disturbanceNm:.01})),p=get(await assemble('disturbed',b,get(runHash(b)),ctx,{yieldTask:fast})),l=p.result.lanes[0]!;
+  expect(l.terminalReason).toBe('HORIZON_REACHED');if(!l.trace)throw Error('missing completed trace');let ticks=0,flag=false;const a=await analyzeTrace(l.trace,[l.trace],{cancelled:()=>flag,yieldTask:async()=>{if(++ticks===63)flag=true;}});
+  expect(a.analysisStatus).toBe('INCOMPLETE');expect(a.metrics.length).toBeGreaterThan(0);expect(l.trace.terminal.reason).toBe('HORIZON_REACHED');
+ },180000);
+});
+describe('Wave 7A staged worker protocol',()=>{
+ it('validates exact run and preview fields and binds immutable config hash',()=>{
+  const b=binding(),d=get(runHash(b)),e=envelope('START',b,d);expect(get(decodeInput(e)).type).toBe('START');
+  expect(decodeInput({...e,payload:{...b,extra:true}}).ok).toBe(false);expect(decodeInput({...e,requestHash:other}).ok).toBe(false);
+  expect(decodeInput(envelope('PREVIEW',{...b,draftRevision:2},d)).ok).toBe(true);expect(decodeInput(envelope('PREVIEW',{...b,draftRevision:-1},d)).ok).toBe(false);
+  expect(decodeInput(envelope('START',b,d,'init')).ok).toBe(false);expect(decodeInput(envelope('DISPOSE',{},d,'init')).ok).toBe(true);
+ });
+ it('strict input envelope rejects accessors, extras, malformed generation, unknown kind and payloads',()=>{
+  const e=envelope('CANCEL',{});let read=false;const bad={...e};Object.defineProperty(bad,'payload',{enumerable:true,get(){read=true;return {};}});
+  expect(decodeInput(bad).ok).toBe(false);expect(read).toBe(false);
+  for(const x of [{...e,workerGeneration:0},{...e,workerGeneration:1.1},{...e,workerGeneration:Number.MAX_SAFE_INTEGER+1},{...e,protocolVersion:'2.0.0'},{...e,extra:1},{...e,type:'UNKNOWN'},{...e,payload:{extra:0}}])expect(decodeInput(x).ok).toBe(false);
+  expect(decodeInput(e).ok).toBe(true);expect(readCorrelation({}).ok).toBe(false);
+ });
+ it('derived operation hashes preserve lane order; untrusted source is not a typed admitted result',()=>{
+  const d=get(evidenceOperationHash('SUBSET',h,['lane-1','lane-3']));expect(evidenceOperationHash('SUBSET',h,['lane-3','lane-1']).ok).toBe(false);
+  expect(d).not.toBe(get(evidenceOperationHash('EXPORT',h,['lane-1','lane-3'])));expect(evidenceOperationHash('SUBSET',h,['lane-1','lane-1']).ok).toBe(false);
+  expect(decodeInput(envelope('SUBSET',{evidenceIdentity:h,laneIds:['lane-1','lane-1'],source:{}},d)).ok).toBe(false);
+  expect(decodeInput(envelope('SUBSET',{evidenceIdentity:h,laneIds:['lane-1','lane-3'],source:{}},other)).ok).toBe(false);
+  const p=get(decodeInput(envelope('SUBSET',{evidenceIdentity:h,laneIds:['lane-1','lane-3'],source:{}},d)));expect(p.type).toBe('SUBSET'); // full source validation is a later ingress stage
+ });
+ it('exact import byte hash, operation digest and byte cap',()=>{
+  const bytes=new ArrayBuffer(22),byteSha256=sha256(new Uint8Array(bytes)),d=get(importHash(byteSha256));
+  expect(decodeInput(envelope('IMPORT',{bytes,byteSha256},d)).ok).toBe(true);
+  new Uint8Array(bytes)[0]=1;expect(decodeInput(envelope('IMPORT',{bytes,byteSha256},d)).ok).toBe(false);
+  expect(decodeInput(envelope('IMPORT',{bytes:new ArrayBuffer(21),byteSha256},d)).ok).toBe(false);
+  expect(decodeInput(envelope('IMPORT',{bytes:new SharedArrayBuffer(22),byteSha256},d)).ok).toBe(false);
+ });
+ it('stale sender and stale correlation are discarded before any payload access',()=>{
+  const e=envelope('RESULT',null),a={...get(readCorrelation(e)),type:'START' as const};let read=false;const foreign={...e,requestId:'old'};Object.defineProperty(foreign,'payload',{get(){read=true;throw Error('must not read');},enumerable:true});
+  expect(correlateResponse(0,1,a,foreign).kind).toBe('STALE');expect(correlateResponse(1,1,a,foreign).kind).toBe('STALE');expect(read).toBe(false);
+  expect(correlateResponse(1,1,a,{...e,requestHash:other,protocolVersion:'wrong'}).kind).toBe('STALE');
+  expect(correlateResponse(1,1,a,{...e,protocolVersion:'wrong'}).kind).toBe('FAULT');expect(correlateResponse(1,1,a,e).kind).toBe('FAULT');expect(correlateResponse(1,1,a,{}).kind).toBe('FAULT');
+  expect(correlateResponse(1,1,null,e).kind).toBe('STALE');
+ });
+ it('matching wrong operation family, malformed progress and non-start prefixes fault',()=>{
+  const e=envelope('RESULT',{result:{}}),a={...get(readCorrelation(e)),type:'PREVIEW' as const};
+  expect(correlateResponse(1,1,a,e).kind).toBe('FAULT');expect(correlateResponse(1,1,a,{...e,type:'CANCELLED',payload:{result:{}}}).kind).toBe('FAULT');
+  const p={phase:'PREVIEW',laneId:null,acceptedSteps:0,completedLanes:0,totalLanes:2,fraction:null};
+  expect(correlateResponse(1,1,a,{...e,type:'PROGRESS',payload:p}).kind).toBe('INGRESS');expect(correlateResponse(1,1,a,{...e,type:'PROGRESS',payload:{...p,fraction:1.1}}).kind).toBe('FAULT');
+  expect(correlateResponse(1,1,a,{...e,type:'CANCELLED',payload:{result:null}}).kind).toBe('INGRESS');
+ });
+});
