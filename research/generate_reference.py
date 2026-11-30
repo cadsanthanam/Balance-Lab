@@ -49,7 +49,37 @@ def generate(full=False, period=None, dense_smoke=False):
         except ArithmeticError as exc:out.append(dict(config=config,diagnostic=str(exc),result=None))
     return dict(schema='BL.REFERENCE.CANDIDATE.1',scope='full-shard' if period is not None else 'full' if full else 'dense-smoke' if dense_smoke else 'smoke',period=period,python=platform.python_version(),numpy=np.__version__,scipy=scipy.__version__,sourceHashes=source_hashes,cases=out)
 
+
+def high_gain_refinement():
+    """Retain both independent solutions for the original six failed comparisons.
+    Failure is not waived when the reference itself fails convergence.
+    """
+    from reference_control import spectra
+    rows=[]
+    for sign in (1,-1):
+        p=Plant(.55,.6);g=[80.,120.,20.];tick=50000;theta=sign*8*np.pi/180;d=sign*1.5
+        a,_=simulate(p,g,tick,theta,d,12.,max_step=.00025)
+        b,_=simulate(p,g,tick,theta,d,12.,max_step=.000125)
+        common={v[0]:v[1:] for v in b["grid"]};errors=[0.,0.];checked=0
+        for t,x,y in a["grid"]:
+            if t not in common:continue
+            errors=[max(errors[0],abs(x-common[t][0])),max(errors[1],abs(y-common[t][1]))];checked+=1
+        commands={v["tUs"]:v for v in b["commands"]};first=None;max_raw=0.;max_integral=0.
+        for x in a["commands"]:
+            y=commands.get(x["tUs"])
+            if y is None:continue
+            raw=abs(x["raw"]-y["raw"]);integral=abs(x["integral"]-y["integral"])
+            max_raw=max(max_raw,raw);max_integral=max(max_integral,integral)
+            if first is None and (raw>.02 or integral>.002 or x["branch"]!=y["branch"]):
+                first={"timeUs":x["tUs"],"coarse":x,"fine":y}
+        passed=a["reason"]==b["reason"] and a["sign"]==b["sign"] and abs(a["time"]-b["time"])<=1e-4 and errors[0]<=1e-4 and errors[1]<=1e-3 and max_raw<=.02 and max_integral<=.002
+        rows.append(dict(sign=sign,physical=[.55,.6,sign*8,d,12],tick=tick,gains=g,referenceSteps=[.00025,.000125],coarse=a,fine=b,checked=checked,maxTheta=errors[0],maxOmega=errors[1],maxRaw=max_raw,maxIntegral=max_integral,firstCommandDisagreement=first,localRho=float(max(abs(spectra(p,tick,g)[1]))),converged=passed))
+    return dict(schema="BL.REFERENCE.REFINEMENT.CANDIDATE.1",python=platform.python_version(),scipy=scipy.__version__,numpy=np.__version__,rows=rows,passAll=all(r["converged"] for r in rows))
+
 if __name__=='__main__':
-    parser=argparse.ArgumentParser();parser.add_argument('--full',action='store_true');parser.add_argument('--period',type=int,choices=PERIODS);parser.add_argument('--dense-smoke',action='store_true');parser.add_argument('--output',type=Path,required=True);args=parser.parse_args()
+    parser=argparse.ArgumentParser();parser.add_argument('--full',action='store_true');parser.add_argument('--period',type=int,choices=PERIODS);parser.add_argument('--dense-smoke',action='store_true');parser.add_argument('--high-gain-refinement',action='store_true');parser.add_argument('--output',type=Path,required=True);args=parser.parse_args()
+    if args.high_gain_refinement:
+        result=high_gain_refinement();args.output.parent.mkdir(parents=True,exist_ok=True);args.output.write_text(json.dumps(result,allow_nan=False,separators=(',',':'))+'\\n')
+        raise SystemExit(0 if result["passAll"] else 2)
     result=generate(args.full,args.period,args.dense_smoke);args.output.parent.mkdir(parents=True,exist_ok=True);args.output.write_text(json.dumps(result,allow_nan=False,separators=(',',':'))+'\n')
     if any(c['result'] is None for c in result['cases']):raise SystemExit(2)

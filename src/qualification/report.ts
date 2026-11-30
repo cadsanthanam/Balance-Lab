@@ -36,12 +36,16 @@ export function summarize(planned:number,rows:readonly BenchmarkRow[]){
   const statuses=hist(items.map(m=>m.status)),v=items.filter(m=>m.status==='VALID'&&m.value!==null).map(m=>m.value!);
   return [w+':'+id,{planned,eligible:(statuses.VALID??0)+(statuses.ANALYSIS_UNAVAILABLE??0),statuses,absent:rows.length-items.length,valid:v.length,min:percentile(v,0),p50:percentile(v,.5),p95:percentile(v,.95),max:percentile(v,1)}];
  })));
- return {planned,actual:rows.length,missing:Math.max(0,planned-unique.size),duplicateAttempts:rows.length-unique.size,notExecuted:count(rows,r=>r.execution==='NOT_EXECUTED'),preflightRejected:count(rows,r=>r.preflight==='REJECTED'),faults:hist(rows.filter(r=>r.execution==='INCOMPLETE').map(r=>r.terminalReason??'UNKNOWN')),validPhysical:count(rows,physical),completed:count(rows,r=>physical(r)&&r.terminalReason==='HORIZON_REACHED'),tilt:count(rows,r=>physical(r)&&r.terminalReason==='TILT_LIMIT'),analysisUnavailable:count(rows,r=>!determinate(r)),initial:hist(rows.map(r=>r.initialSettling?.status??'ABSENT')),recovery:hist(rows.map(r=>r.recovery?.status??'ABSENT')),metricStatus};
+ return {planned,actual:rows.length,missing:Math.max(0,planned-unique.size),duplicateAttempts:rows.length-unique.size,notExecuted:count(rows,r=>r.execution==='NOT_EXECUTED'),preflightRejected:count(rows,r=>r.preflight==='REJECTED'),faults:hist(rows.filter(r=>r.execution==='INCOMPLETE').map(r=>r.terminalReason??'UNKNOWN')),validPhysical:count(rows,physical),completed:count(rows,r=>physical(r)&&r.terminalReason==='HORIZON_REACHED'),tilt:count(rows,r=>physical(r)&&r.terminalReason==='TILT_LIMIT'),analysisUnavailable:count(rows,r=>r.metrics.some(m=>m.status==='ANALYSIS_UNAVAILABLE')||r.initialSettling?.status==='ANALYSIS_UNAVAILABLE'||r.recovery?.status==='ANALYSIS_UNAVAILABLE'),indeterminate:count(rows,r=>!determinate(r)),initial:hist(rows.map(r=>r.initialSettling?.status??'ABSENT')),recovery:hist(rows.map(r=>r.recovery?.status??'ABSENT')),metricStatus};
 }
 export function classicalReport(planned:readonly Case[],rows:readonly BenchmarkRow[],identity:BenchmarkIdentity){
+ const plan=new Map(planned.map(c=>[c.id,c]));
  const expected=new Set(planned.flatMap(c=>SOURCES.map(s=>c.id+':'+s))),seen=new Map<string,BenchmarkRow>(),issues:string[]=[];
  for(const r of rows){const k=r.caseId+':'+r.sourceId;if(!expected.has(k))issues.push('Unexpected '+k);if(seen.has(k))issues.push('Duplicate '+k);else seen.set(k,r);
   if(Object.keys(identity).some(k=>identity[k as keyof BenchmarkIdentity]!==r.identity[k as keyof BenchmarkIdentity]))issues.push('Identity mismatch '+k);
+  const c=plan.get(r.caseId),p=r.config;
+  if(!c||r.dataset!==c.dataset||r.attempt!==1||p.tsUs!==c.tsUs||p.hmaxUs!==1000||p.horizonUs!==8000000||p.plant.mpKg!==c.mpKg||p.plant.hM!==c.hM||p.theta0Rad!==(c.thetaDeg*Math.PI)/180||p.disturbanceNm!==c.dNm||p.capNm!==c.capNm||p.lanes.map(l=>l.gainSpec.sourceId).join(',')!==SOURCES.join(',')||p.lanes.some(l=>l.antiWindup!=='CONDITIONAL'))issues.push('Case/config mismatch '+k);
+  if(r.gain&&(r.gain.sourceId!==r.sourceId||r.sourceId==='BL.GAIN.FIXED_MINIMAX.1'&&r.gain.designArtifactSha256!==identity.designSha256))issues.push('Gain provenance mismatch '+k);
   if(!determinate(r))issues.push('Indeterminate '+k);
  }
  for(const k of expected)if(!seen.has(k))issues.push('Missing '+k);
