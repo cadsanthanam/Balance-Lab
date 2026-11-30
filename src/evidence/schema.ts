@@ -58,7 +58,7 @@ export function parseManifest(v:unknown,ctx:EvidenceContext):Manifest{
  check(Array.isArray(m.members)&&m.members.length<=63,'Invalid manifest members');
  const paths=expectedPaths(m).filter(p=>p!=='manifest.json');
  check(paths.length===m.members.length,'Manifest member count mismatch');
- for(const [i,x] of m.members.entries()){keys(x,'path bytes sha256 mediaType');check(x.path===paths[i]&&isSha256(x.sha256)&&Number.isSafeInteger(x.bytes)&&x.bytes>=0&&x.bytes<=32*1024*1024&&x.mediaType===mediaType(x.path),'Invalid member declaration');}
+ for(const [i,x] of m.members.entries()){keys(x,'path bytes sha256 mediaType');check(typeof x.path==='string'&&x.path===paths[i]&&isSha256(x.sha256)&&typeof x.bytes==='number'&&Number.isSafeInteger(x.bytes)&&x.bytes>=0&&x.bytes<=32*1024*1024&&x.mediaType===mediaType(x.path),'Invalid member declaration');}
  return m;
 }
 export async function verifyPreflight(m:Manifest,ctx:EvidenceContext,h:CsvHooks):Promise<void>{

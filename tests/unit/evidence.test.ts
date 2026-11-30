@@ -103,7 +103,7 @@ describe('Full evidence transaction and semantic attacks',()=>{
   const r=await importEvidence(bytes,{...f.ctx,engineBuildId:'d'.repeat(64)},h);expect(r).toMatchObject({ok:false,code:'INCOMPATIBLE_ARTIFACT'});
  });
  it('changed metric with recomputed hash does not pass semantic verification',async()=>{
-  const b=await altered('lanes/lane-1/metrics.json',raw=>{const m=decodeJson(raw) as {metrics:{id:string;value:number|null}[]};const row=m.metrics.find(x=>x.id==='ise'&&x.value!==null)!;row.value=row.value!+1;return json(m);});
+  const b=await altered('lanes/lane-1/metrics.json',raw=>{const m=structuredClone(decodeJson(raw)) as {metrics:{id:string;value:number|null}[]};const row=m.metrics.find(x=>x.id==='ise'&&x.value!==null)!;row.value=row.value!+1;return json(m);});
   expect((await importEvidence(b,f.ctx,h)).ok).toBe(false);
  },60000);
  it('changed accepted state with recomputed hash is rejected',async()=>{

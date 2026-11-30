@@ -18,8 +18,9 @@ export function capacity(v:unknown,detail:string):asserts v{if(!v)throw new Evid
 export function cancel(h:CsvHooks):void{if(h.cancelled?.())throw new EvidenceError('CANCELLED','Evidence operation cancelled');}
 export async function checkpoint(h:CsvHooks):Promise<void>{cancel(h);await(h.yieldTask??(()=>new Promise<void>(r=>setTimeout(r,0))))();cancel(h);}
 const encoder=new TextEncoder();
+function controls(s:string):boolean{for(let i=0;i<s.length;i++){const c=s.charCodeAt(i);if(c<32&&c!==9&&c!==10&&c!==13||c===127)return true;}return false;}
 export function textCell(s:string):string{
- check(s.length<=4096&&!/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(s),'Invalid CSV text');
+ check(s.length<=4096&&!controls(s),'Invalid CSV text');
  if(/^[\s]*[=+\-@\t\r\n]/u.test(s)||/^[\t\r\n]/.test(s))s="'"+s;
  return /[",\r\n]/.test(s)?'"'+s.replaceAll('"','""')+'"':s;
 }
@@ -63,7 +64,7 @@ function parseRow(s:string,width:number):string[]{
   let v='';
   if(s[i]==='"'){i++;let end=false;while(i<s.length){const c=s[i++]!;if(c==='"'){if(s[i]==='"'){v+='"';i++;}else{end=true;break;}}else v+=c;}check(end,'Unclosed CSV field');}
   else{const start=i;while(i<s.length&&s[i]!==','){check(s[i]!=='"'&&s[i]!=='\r'&&s[i]!=='\n','Malformed CSV field');i++;}v=s.slice(start,i);}
-  capacity(v.length<=4096&&out.length<width,'CSV field/column limit');check(!/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(v),'Invalid CSV control character');out.push(v);
+  capacity(v.length<=4096&&out.length<width,'CSV field/column limit');check(!controls(v),'Invalid CSV control character');out.push(v);
   if(i===s.length)break;check(s[i]===',','Unexpected character after quote');i++;
  }
  check(out.length===width,'Wrong CSV width');return out;

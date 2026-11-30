@@ -56,7 +56,7 @@ export async function inflateBounded(input:Uint8Array,declared:number,h:CsvHooks
  capacity(Number.isSafeInteger(declared)&&declared>=0&&declared<=MEMBER_LIMIT,'Inflated member limit');cancel(h);
  const out=new Uint8Array(declared),r=new Reader(input);let pos=0,work=0,final=0;
  do{
-  final=r.read(1);const kind=r.read(2);check(kind!==3,'Reserved DEFLATE block');
+  work+=1;final=r.read(1);const kind=r.read(2);check(kind!==3,'Reserved DEFLATE block');
   if(kind===0){r.align();const n=r.read(16),inverse=r.read(16);check((n^inverse)===65535,'Stored DEFLATE length mismatch');capacity(pos+n<=declared,'Inflate exceeds declared bounded output');for(let i=0;i<n;i++)out[pos++]=r.read(8);work+=n;}
   else{
    const [lit,dist]=kind===1?[fixedLit,fixedDist]:dynamic(r);
