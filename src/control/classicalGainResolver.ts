@@ -4,6 +4,7 @@ import {createPlant,validatePlantDefinition} from '../physics/plant.js';
 import {continuousDesign,discreteDesign} from './gainDesign.js';
 import {analyzeStability} from './stability.js';
 import {validateGains} from './pid.js';
+import {isValidatedFixedDesign} from './fixedDesign.js';
 import type {ValidatedFixedDesign} from './fixedDesign.js';
 const invalid=(detail:string):Result<never>=>({ok:false,code:'INVALID_CONFIGURATION',detail,field:null});
 const fail=(detail:string):Result<never>=>({ok:false,code:'DESIGN_FAILURE',detail,field:null});
@@ -16,7 +17,7 @@ export function resolveClassicalGain(spec:GainSpec,plant:PlantDefinition,tsUs:nu
  let gains:Gains,designMpKg:number|null=null,designHM:number|null=null,designScale:number|null=null,designArtifactSha256:string|null=null,targetId:string|null=null;
  if(id==='BL.GAIN.MANUAL.1'){const g=validateGains(spec.gains);if(!g.ok)return g;gains=g.value;}
  else if(id==='BL.GAIN.FIXED_MINIMAX.1'){
-  if(!fixedDesign||fixedDesign.targetId!=='BL.GAIN.ZOH_PP.1'||fixedDesign.targetVersion!=='1.0.0'||!(/^[a-f0-9]{64}$/).test(fixedDesign.rawSha256)||fixedDesign.rows.length!==4)return fail('Missing validated fixed design');
+  if(!isValidatedFixedDesign(fixedDesign)||fixedDesign.targetId!=='BL.GAIN.ZOH_PP.1'||fixedDesign.targetVersion!=='1.0.0'||!(/^[a-f0-9]{64}$/).test(fixedDesign.rawSha256)||fixedDesign.rows.length!==4)return fail('Missing validated fixed design');
   const row=fixedDesign.rows.find(r=>r.tsUs===tsUs);if(!row)return fail('Missing fixed period row');
   ({gains,designMpKg,designHM,designScale}=row);designArtifactSha256=fixedDesign.rawSha256;targetId='BL.GAIN.ZOH_PP.1';
  }else if(id==='BL.GAIN.NOMINAL.1'||id==='BL.GAIN.SCHEDULED.1'||id==='BL.GAIN.CONTINUOUS.1'){
