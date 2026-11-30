@@ -1,16 +1,16 @@
 # BL-SSOT-00 — Master Governance and Product Definition
 
 **Product:** Balance Lab — Intelligent Control Engineering Virtual Laboratory  
-**Issue:** v0.8.0 | 28 November 2026  
-**Status:** v0.10 traceability candidate; G0 OPEN; not adopted; production qualification NOT_RUN
+**Issue:** v0.9.0 | 29 November 2026  
+**Status:** v0.11 pre-adoption candidate; G0 OPEN; not adopted; production qualification NOT_RUN
 **Owner:** product and engineering governance  
 **Scope:** browser-based simulation and educational/research experimentation; no physical actuation authorization
 
-**Integrated authority note:** Current candidate v0.10; previous revision records and source identities describe historical inputs. Current owner bindings and remaining G0 items are in this issue and the accompanying master checklist. No older owner overrides this suite.
+**Integrated authority note:** Current candidate v0.11; exact member identities in the master checklist govern the set. SSOT-01–06 remain byte-identical to v0.10, and their package-level header references describe that retained lineage. Previous revision records and source identities describe historical inputs. Current owner bindings and remaining G0 items are in this issue and the accompanying master checklist. No older owner overrides this suite.
 
 ## 0. How this document is used
 
-This document defines the product boundary, responsibility allocation, cross-domain invariants, evidence rules and qualification gates. It is the governing document for BL-SSOT-01 through BL-SSOT-07. The companion `BL_MASTER_BUILD_CHECKLIST.md` is the sole derived execution/traceability/acceptance ledger; `BL_FILE_BUILD_MANIFEST.csv` is its machine-readable repository inventory. Neither creates requirements. The v0.6 lean package and eight individually hardened owner files are immutable historical parents. The current v0.9 package is the single integrated candidate, not an adopted baseline. Use the eight files and two derived planning artifacts together; do not mix any earlier revisions. Original archives remain privately archived, not required implementation inputs. Requirements with `BL00-Rnnn` identifiers are proposed normative obligations, effective upon adoption. SHALL is mandatory, SHOULD is recommended and MAY is optional. The owner specifications must make all implementation-critical decisions explicit before implementation authorization. A proposed approach, an audit recommendation and a passed test are three different things.
+This document defines the product boundary, responsibility allocation, cross-domain invariants, evidence rules and qualification gates. It is the governing document for BL-SSOT-01 through BL-SSOT-07. The companion `BL_MASTER_BUILD_CHECKLIST.md` is the sole derived execution/traceability/acceptance ledger; `BL_FILE_BUILD_MANIFEST.csv` is its machine-readable repository inventory. Neither creates requirements. The v0.6 lean package and eight individually hardened owner files are immutable historical parents. The current v0.11 package is the single integrated candidate, not an adopted baseline. Use the eight files and two derived planning artifacts together; do not mix any earlier revisions. Original archives remain privately archived, not required implementation inputs. Requirements with `BL00-Rnnn` identifiers are proposed normative obligations, effective upon adoption. SHALL is mandatory, SHOULD is recommended and MAY is optional. The owner specifications must make all implementation-critical decisions explicit before implementation authorization. A proposed approach, an audit recommendation and a passed test are three different things.
 
 This issue does not adopt the accompanying specifications, authorize production coding, certify an OEM product or qualify a physical model or AI system. It defines the gates by which those claims may later be evaluated. Nothing in it changes the delivered prototype. Sections 2–7 and 10–14 define governance requirements and their operational interpretation; historical results, source records and change summaries are informative. When a domain owner defines an exact equation, field, range, threshold or test, that definition remains authoritative within its domain subject to the master invariants. Conflicts are blockers, not instructions to guess which value to use.
 
@@ -171,7 +171,7 @@ Adoption is not executable verification. Test status is separately recorded as N
 
 ## 7. Implementation authority
 
-The eight owner documents in the eventual adopted package specify Phase 1 behavior. The exact integrated v0.9 package is the current reference candidate. It remains unadopted until §12.2 closes and the owner explicitly authorizes the exact identity. The earlier authoring assignments are superseded by the actual owner contracts in SSOT-01–07. The master checklist defines file generation and test execution; it cannot override an owner equation or quality gate. Use the historical prototype and audit only as context; their outputs are never successor acceptance values. Resolve implementation-critical gaps in the owning SSOT before generating the affected file. Phase 2 is outside this release.
+The eight owner documents in the eventual adopted package specify Phase 1 behavior. The exact integrated v0.11 package is the current reference candidate. It remains unadopted until §12.2 closes and the owner explicitly authorizes the exact identity. The earlier authoring assignments are superseded by the actual owner contracts in SSOT-01–07. The master checklist defines file generation and test execution; it cannot override an owner equation or quality gate. Use the historical prototype and audit only as context; their outputs are never successor acceptance values. Resolve implementation-critical gaps in the owning SSOT before generating the affected file. Phase 2 is outside this release.
 
 ## 8. Source and reference policy
 

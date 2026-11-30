@@ -1,0 +1,99 @@
+/** Independent DOP853 trajectory parity (BL03-R017). Smoke or full generated reference input. */
+import {describe,it,expect} from 'vitest';
+import fixture from '../fixtures/reference.json';
+import type {Result,RunHeader,ExperimentConfig,Gains,ResolvedGain,AntiWindup,TraceStore} from '../../src/core/contracts.js';
+import {createPlant} from '../../src/physics/plant.js';
+import {analyzeStability} from '../../src/control/stability.js';
+import {discreteDesign} from '../../src/control/gainDesign.js';
+import {searchFixedPeriod} from '../../src/control/fixedDesign.js';
+import {runLane} from '../../src/runtime/runLane.js';
+import {sampleAt,pageCommands} from '../../src/runtime/traceStore.js';
+
+type ReferenceCommand={tUs:number;raw:number;applied:number;integral:number;next:number;branch:string;clipped:boolean;atLimit:boolean};
+type ReferenceResult={reason:'HORIZON_REACHED'|'TILT_LIMIT';time:number;sign:number|null;state:number[];grid:number[][];commands:ReferenceCommand[]};
+type ReferenceCase={config:{physical:number[];tick:number;source:string;mode:string;gains:number[]};result:ReferenceResult|null;diagnostic?:string};
+const oracle=fixture as {schema:string;scope:string;period?:number|null;cases:ReferenceCase[]};
+const HASH='2'.repeat(64);
+function get<T>(r:Result<T>):T{if(!r.ok)throw Error(r.detail);return r.value;}
+function header(row:ReferenceCase,hmaxUs:ExperimentConfig['hmaxUs'],index:number):RunHeader{
+ const {physical,tick,mode,gains:g}=row.config;
+ const [mpKg,hM,theta,d,cap]=physical;
+ if(mpKg===undefined||hM===undefined||theta===undefined||d===undefined||cap===undefined||g.length!==3||!g.every(Number.isFinite))throw Error('Invalid oracle physical/gain tuple');
+ if(tick!==5000&&tick!==10000&&tick!==25000&&tick!==50000)throw Error('Invalid oracle sample period');
+ if(mode!=='CONDITIONAL'&&mode!=='NONE'&&mode!=='BACK_CALCULATION')throw Error('Invalid oracle mode');
+ const antiWindup:AntiWindup=mode,gains:Gains={kp:g[0]!,ki:g[1]!,kd:g[2]!};
+ const plant=get(createPlant({modelId:'BL.PENDULUM.FIXED_PIVOT.1',modelVersion:'1.0.0',mpKg,hM}));
+ const config:ExperimentConfig={schemaId:'BL.RUN_CONFIG.1',schemaVersion:'1.0.0',experimentId:'EXP-01',experimentVersion:'1.0.0',overrides:[],comparisonFactor:'MANUAL_GAINS',plant:plant.config,theta0Rad:theta*Math.PI/180,disturbanceNm:d,capNm:cap,tsUs:tick,hmaxUs,horizonUs:8000000,seed:null,lanes:[{laneId:'lane-1',gainSpec:{sourceId:'BL.GAIN.MANUAL.1',gains},antiWindup}],runtimeId:'BL.RUNTIME.SAMPLE_HOLD_RK4.1',runtimeVersion:'1.0.0',metricsId:'BL.METRICS.DENSE.1',metricsVersion:'1.0.0'};
+ // Use exactly the independent gains for trajectory parity; gain design compared separately.
+ const gain:ResolvedGain={sourceId:'BL.GAIN.MANUAL.1',gains,targetId:null,targetVersion:null,designMpKg:null,designHM:null,designScale:null,designArtifactSha256:null,modelArtifactSha256:null,admissibility:'ACCEPTED'};
+ return {schemaId:'BL.TRACE.1',schemaVersion:'1.0.0',requestId:'oracle-'+index,runId:'oracle-'+index+'-'+hmaxUs,laneId:'lane-1',requestHash:HASH,reproductionHash:HASH,resolvedExperiment:{config,plantDefinition:plant,resolvedLanes:[{laneId:'lane-1',gain,antiWindup,stability:get(analyzeStability(plant,gains,tick))}],artifactManifestSha256:HASH,engineBuildId:HASH},units:{},profileIds:{}};
+}
+function compareCommands(t:TraceStore,r:ReferenceResult):void{
+ const found=new Map<number,ReturnType<typeof getCommands>[number]>();
+ for(let offset=0;offset<t.counts.commandCount;offset+=100)for(const c of getCommands(t,offset))found.set(c.transaction.observation.timeUs,c);
+ const end=Math.min(t.terminal.tS,r.time);
+ for(const expected of r.commands){
+  if(expected.tUs/1e6>=end)continue;
+  const cmd=found.get(expected.tUs);
+  expect(cmd,'missing common command at '+expected.tUs).toBeDefined();
+  if(!cmd)throw Error('Missing common command');
+  const a=cmd.transaction;
+  expect(Math.abs(a.rawNm-expected.raw)).toBeLessThanOrEqual(.02);
+  expect(Math.abs(a.appliedNm-expected.applied)).toBeLessThanOrEqual(.02);
+  expect(Math.abs(a.xIBeforeNm-expected.integral)).toBeLessThanOrEqual(.002);
+  if(Math.abs(Math.abs(expected.raw)-a.capNm)>.02){expect(a.branch).toBe(expected.branch);expect(a.clipped).toBe(expected.clipped);}
+ }
+}
+function getCommands(t:TraceStore,offset:number){return get(pageCommands(t,offset,100)).records;}
+describe('Independent scientific reference campaign',()=>{
+ it('fixture scope and no missing oracle cases',()=>{
+  expect(oracle.schema).toBe('BL.REFERENCE.CANDIDATE.1');
+  expect(['smoke','dense-smoke','full','full-shard']).toContain(oracle.scope);
+  expect(oracle.cases.length).toBe(oracle.scope==='full'?172:oracle.scope==='full-shard'?43:3);
+  if(oracle.scope==='full-shard'){expect([5000,10000,25000,50000]).toContain(oracle.period);expect(oracle.cases.every(c=>c.config.tick===oracle.period)).toBe(true);}
+  for(const c of oracle.cases)expect(c.result,c.diagnostic??'missing oracle result').not.toBeNull();
+ });
+ const fixedPeriods=new Set<number>();
+ for(const [i,c] of oracle.cases.entries()){
+  if(c.config.source==='minimax'&&!fixedPeriods.has(c.config.tick)){
+   fixedPeriods.add(c.config.tick);
+   it('independent minimax winner '+c.config.tick,()=>{
+    const row=get(searchFixedPeriod(c.config.tick)),g=row.gains;
+    for(const [j,v] of [g.kp,g.ki,g.kd].entries())expect(Math.abs(v-c.config.gains[j]!)).toBeLessThanOrEqual(Math.max(1e-7,1e-8*Math.abs(c.config.gains[j]!)));
+   },180000);
+  }
+  if(c.config.source==='nominal'||c.config.source==='scheduled')it('gain parity '+i+' '+c.config.source,()=>{
+   const h=header(c,1000,i),p=c.config.source==='nominal'?get(createPlant({modelId:'BL.PENDULUM.FIXED_PIVOT.1',modelVersion:'1.0.0',mpKg:0,hM:.6})):h.resolvedExperiment.plantDefinition;
+   const g=get(discreteDesign(p,c.config.tick)).gains;
+   for(const [j,v] of [g.kp,g.ki,g.kd].entries())expect(Math.abs(v-c.config.gains[j]!)).toBeLessThanOrEqual(Math.max(1e-7,1e-8*Math.abs(c.config.gains[j]!)));
+  });
+  for(const step of [1000,500,250] as const)it('trajectory '+i+' h='+step,async()=>{
+   if(!c.result)throw Error(c.diagnostic??'Missing independent oracle result');
+   const r=c.result,actual=await runLane(header(c,step,i));
+   expect(actual.terminalReason,actual.executionDiagnostic??'terminal outcome').toBe(r.reason);
+   const t=actual.trace;if(!t)throw Error(actual.executionDiagnostic??'Missing trace');
+   expect(t.terminal.event?.sign??null).toBe(r.sign);
+   if(r.reason==='TILT_LIMIT'){expect(Math.abs(t.terminal.tS-r.time)).toBeLessThanOrEqual(1e-4);expect(t.terminal.event?.residualRad??Infinity).toBeLessThanOrEqual(1e-9);}
+   else expect(t.terminal.tS).toBe(8);
+   const common=Math.min(t.terminal.tS,r.time);
+   if(oracle.scope!=='smoke'){
+    const times=new Set(r.grid.map(row=>row[0]));
+    for(let us=0;us/1e6<=r.time;us+=1000)expect(times.has(us/1e6),'missing 1 ms oracle tick '+us).toBe(true);
+    const commands=new Set(r.commands.map(row=>row.tUs));
+    for(let us=0;us/1e6<r.time;us+=c.config.tick)expect(commands.has(us),'missing oracle command '+us).toBe(true);
+   }
+   let checked=0,maxTheta=0,maxOmega=0;
+   for(const [time,theta,omega] of r.grid){
+    if(time===undefined||theta===undefined||omega===undefined)throw Error('Malformed oracle grid row');
+    if(time>common)continue;
+    const x=get(sampleAt(t,time)).state;
+    maxTheta=Math.max(maxTheta,Math.abs(x[0]-theta));maxOmega=Math.max(maxOmega,Math.abs(x[1]-omega));checked++;
+   }
+   console.info('BL_REFERENCE_RESULT '+JSON.stringify({case:i,period:c.config.tick,source:c.config.source,mode:c.config.mode,hmaxUs:step,scope:oracle.scope,checked,maxTheta,maxOmega,candidateTerminalS:t.terminal.tS,oracleTerminalS:r.time,reason:r.reason}));
+   expect(checked).toBeGreaterThanOrEqual(2);
+   expect(maxTheta).toBeLessThanOrEqual(1e-4);expect(maxOmega).toBeLessThanOrEqual(1e-3);
+   if(r.reason==='TILT_LIMIT')expect(Math.abs(t.terminal.lastState[0]-r.state[0]!)).toBeLessThanOrEqual(1e-9);
+   compareCommands(t,r);
+  },180000);
+ }
+});

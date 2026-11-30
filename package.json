@@ -3,15 +3,38 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "engines": {"node": "22.16.0", "npm": "10.9.2"},
+  "engines": {
+    "node": "22.23.5",
+    "npm": "10.9.9"
+  },
   "dependencies": {
-    "react": "19.2.3", "react-dom": "19.2.3", "echarts": "6.0.0",
-    "zod": "4.1.13", "@noble/hashes": "1.8.0", "fflate": "0.8.2"
+    "react": "19.2.3",
+    "react-dom": "19.2.3",
+    "echarts": "6.1.0",
+    "zod": "4.6.7",
+    "@noble/hashes": "1.8.0",
+    "fflate": "0.8.3"
   },
   "devDependencies": {
-    "typescript": "5.9.3", "@types/react": "19.2.7", "@types/react-dom": "19.2.3",
-    "vite": "7.3.3", "vitest": "3.2.6", "fast-check": "4.3.0",
-    "@playwright/test": "1.56.1", "@axe-core/playwright": "4.11.0",
-    "eslint": "9.39.1", "@eslint/js": "9.39.1", "typescript-eslint": "8.48.0", "prettier": "3.6.2"
+    "typescript": "5.9.3",
+    "@types/react": "19.2.7",
+    "@types/react-dom": "19.2.3",
+    "vite": "7.3.8",
+    "vitest": "5.1.2",
+    "fast-check": "4.3.0",
+    "@playwright/test": "1.56.1",
+    "@axe-core/playwright": "4.11.0",
+    "eslint": "9.39.1",
+    "@eslint/js": "9.39.1",
+    "typescript-eslint": "8.74.0",
+    "prettier": "3.6.2"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint src tests vite.config.ts vitest.config.ts eslint.config.mjs scripts/verifyManifest.mjs",
+    "test": "vitest run --passWithNoTests=false",
+    "verify": "node scripts/verifyManifest.mjs --stage 2",
+    "build": "node scripts/verifyManifest.mjs --stage release && vite build",
+    "format": "prettier --write src tests scripts vite.config.ts vitest.config.ts"
   }
 }
