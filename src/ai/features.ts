@@ -1,6 +1,6 @@
 /** BL05-R001/R002, §9.2 and BL07 §12.1: exact binary64 feature identity. */
 import type {Features,Result} from '../core/contracts.js';
-import {validatePlantConfig} from '../physics/plant.js';
+import {validatePlantConfig,validatePlantDefinition} from '../physics/plant.js';
 import {finiteRange} from '../core/validation.js';
 
 export const FEATURE_ID='BL.FEATURE.MASS_HEIGHT.1' as const;
@@ -38,3 +38,6 @@ export function momentFeatures(mp:unknown,h:unknown):Result<FeaturePair>{
  if(!Number.isFinite(u)||!Number.isFinite(v))return fail('Nonfinite moment feature','/plant');
  return {ok:true,value:Object.freeze([u===0?0:u,v===0?0:v] as const)};
 }
+
+/** Revalidate actual derived physical state before learned admission. */
+export const validatedFeaturePlant=validatePlantDefinition;
