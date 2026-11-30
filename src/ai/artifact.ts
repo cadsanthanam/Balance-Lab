@@ -16,7 +16,8 @@ class Invalid extends Error{constructor(message:string,readonly reason:ArtifactR
 function check(v:unknown,message:string,reason:ArtifactReason='ARTIFACT_INVALID'):asserts v{if(!v)throw new Invalid(message,reason);}
 function fields(v:unknown,names:string):asserts v is Record<string,unknown>{
  check(v!==null&&typeof v==='object'&&!Array.isArray(v),'Expected object');
- check(Object.keys(v).sort().join(' ')===names.split(' ').sort().join(' '),'Missing or unknown field');
+ const keys=Object.keys(v),expected=names.split(' ');
+ check(keys.length===expected.length&&keys.every(k=>expected.includes(k)),'Missing or unknown field');
 }
 function equal(v:unknown,w:unknown,path:string){check(v===w,'Incompatible '+path,'ARTIFACT_INCOMPATIBLE');}
 function sequence(v:unknown,w:readonly unknown[],path:string){check(Array.isArray(v)&&v.length===w.length,'Invalid '+path+' dimensions');for(const [i,x] of w.entries())equal(v[i],x,path);}
@@ -87,6 +88,7 @@ export function parseModelManifest(bytes:unknown,expectedSha256:string,parameter
   const required=stage>=4?reportKeys:stage>=3?reportKeys.slice(0,4):stage>=2?reportKeys.slice(0,3):stage>=1?reportKeys.slice(0,1):[];
   for(const k of required)check(m[k]!==null,'Missing stage report '+k);
   if(stage<2)for(const k of ['testReportSha256','coverageReportSha256','boundaryReportSha256','closedLoopReportSha256','browserParityReportSha256','performanceReportSha256'])check(m[k]===null,'Premature report '+k);
+  check(m.regressionArtifactSha256!==null,'Missing fitted regression artifact binding');
   if(stage<3)check(m.closedLoopReportSha256===null,'Premature closed-loop report');
   if(stage<4)check(m.browserParityReportSha256===null&&m.performanceReportSha256===null,'Premature verification reports');
  }
@@ -109,3 +111,18 @@ export function admitApprovedModel(model:unknown):ArtifactResult<ValidatedModel>
  // Even a structurally correct APPROVED manifest is not proof of owner approval.
  return {ok:false,reason:'ARTIFACT_NOT_APPROVED',detail:'No trusted approved build binding installed'};
 }
+
+/** Bounded diagnostic coefficient projection, NOT the unresolved F090 wire
+ * schema. Only immutable numeric coefficients, not provenance or admission.
+ * Future CI adapter must validate F090 and bind the projection to its digest.
+ */
+export type ValidatedRegressionCoefficients=Readonly<{weights:readonly (readonly number[])[];intercept:readonly number[];projectionSha256:string}>;
+const regressionHandles=new WeakSet<ValidatedRegressionCoefficients>();
+export function isValidatedRegressionCoefficients(v:unknown):v is ValidatedRegressionCoefficients{return typeof v==='object'&&v!==null&&regressionHandles.has(v as ValidatedRegressionCoefficients);}
+export function parseRegressionProjection(bytes:unknown,expectedSha256:string):ArtifactResult<ValidatedRegressionCoefficients>{return result(()=>{
+ const p=decode(bytes,expectedSha256);fields(p,'weights intercept');
+ check(Array.isArray(p.weights)&&p.weights.length===2,'Regression weights dimensions');
+ for(const r of p.weights)vector(r,3);vector(p.intercept,3);
+ const value=Object.freeze({weights:p.weights as readonly (readonly number[])[],intercept:p.intercept,projectionSha256:expectedSha256});
+ regressionHandles.add(value);return value;
+});}

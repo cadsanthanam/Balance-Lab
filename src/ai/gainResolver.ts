@@ -3,7 +3,7 @@ import type {Gains,PlantDefinition,PreflightReport,MLRejectReason,StabilityRepor
 import {featuresFromPlant,validatedFeaturePlant} from './features.js';
 import type {FeatureIdentity} from './features.js';
 import {admitApprovedModel} from './artifact.js';
-import type {ArtifactResult,ValidatedModel} from './artifact.js';
+import type {ArtifactResult,ValidatedModel,ValidatedParameters} from './artifact.js';
 import {inferModel} from './inference.js';
 import {analyzeStability} from '../control/stability.js';
 type Diagnostic=Readonly<{reason:MLRejectReason|null;detail:string|null;stability:StabilityReport|null}>;
@@ -19,6 +19,14 @@ export function checkPredictedGains(plant:PlantDefinition,gains:Gains):Diagnosti
  if(a.discrete.status==='BOUNDARY')return reject('SAMPLED_BOUNDARY','Sampled spectrum on boundary',a);
  if(a.discrete.status==='UNSTABLE')return reject('SAMPLED_UNSTABLE','Sampled spectrum unstable',a);
  return Object.freeze({reason:null,detail:null,stability:a});
+}
+/** Shared numerical evaluation for unit fixtures and the future private
+ * qualification adapter. Returns diagnostics only, never an applied gain.
+ */
+export function evaluateLearnedPrediction(model:ValidatedParameters,plant:PlantDefinition,f:FeatureIdentity):Readonly<Diagnostic & {predictedGains:Gains|null}>{
+ const v=inferModel(model,f.pair[0],f.pair[1]);
+ if(!v.ok)return Object.freeze({reason:'INFERENCE_NONFINITE',detail:v.detail,stability:null,predictedGains:null});
+ return Object.freeze({...checkPredictedGains(plant,v.value),predictedGains:v.value});
 }
 const featureFields=(f:FeatureIdentity|null)=>({rawFeatures:f?.rawFeatures??null,canonicalFeatures:f?.canonicalFeatures??null,featureKey:f?.featureKey??null});
 function rejected(reason:MLRejectReason,detail:string,f:FeatureIdentity|null=null,predictedGains:Gains|null=null,stability:StabilityReport|null=null):PreflightReport{
@@ -36,9 +44,9 @@ export function resolveLearnedGain(sourceId:unknown,plant:unknown,tsUs:unknown,a
  if(!artifact)return rejected('ARTIFACT_INVALID','Missing model artifact',f);
  if(!artifact.ok)return rejected(artifact.reason,artifact.detail,f);
  const a=admitApprovedModel(artifact.value);if(!a.ok)return rejected(a.reason,a.detail,f);
- const v=inferModel(a.value.parameters,f.pair[0],f.pair[1]);if(!v.ok)return rejected('INFERENCE_NONFINITE',v.detail,f);
- const g=v.value,s=checkPredictedGains(p.value,g);
+ const s=evaluateLearnedPrediction(a.value.parameters,p.value,f),g=s.predictedGains;
  if(s.reason!==null)return rejected(s.reason,s.detail??s.reason,f,g,s.stability);
+ if(!g||!s.stability)return rejected('ANALYSIS_UNAVAILABLE','Missing admitted prediction or spectrum',f);
  return Object.freeze({status:'ACCEPTED',code:null,detail:null,mlReason:null,predictedGains:g,stability:s.stability,...featureFields(f),
   resolvedGain:Object.freeze({sourceId:'BL.GAIN.ML.1',gains:g,targetId:'BL.GAIN.ZOH_PP.1',targetVersion:'1.0.0',designMpKg:null,designHM:null,designScale:1,designArtifactSha256:null,modelArtifactSha256:a.value.parameters.parameterSha256,admissibility:'ACCEPTED'})});
 }
