@@ -1,0 +1,86 @@
+name: Restricted model qualification (implementation only)
+on:
+  workflow_dispatch:
+    inputs:
+      stage:
+        description: "Constructed checks only; registered stages remain blocked"
+        type: choice
+        required: true
+        options:
+          - development-check
+          - train-validation
+          - locked-test
+permissions:
+  contents: read
+jobs:
+  authorization:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Deny real qualification before checkout or data access
+        env:
+          STAGE: ${{ inputs.stage }}
+        run: |
+          set -euo pipefail
+          test "$STAGE" = development-check || {
+            echo "BLOCKED: full G0 adoption and trusted candidate registration/lock decision absent"
+            exit 2
+          }
+  constructed-checks:
+    needs: authorization
+    if: inputs.stage == 'development-check' && github.event.repository.private
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      OMP_NUM_THREADS: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+      BLIS_NUM_THREADS: '1'
+      VECLIB_MAXIMUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: '3.13.18'
+          check-latest: false
+      - name: Verify frozen owners and dependency lock
+        run: |
+          set -euo pipefail
+          mkdir -p evidence/qualification-development
+          git rev-parse HEAD > evidence/qualification-development/commit.txt
+          python - <<'PY'
+          import hashlib,json,pathlib
+          r=json.loads(pathlib.Path('docs/ADOPTED_BASELINE.json').read_bytes())
+          for item in r['owners']:
+              assert hashlib.sha256(pathlib.Path(item['path']).read_bytes()).hexdigest()==item['sha256']
+          assert hashlib.sha256(pathlib.Path('research/requirements.lock.txt').read_bytes()).hexdigest()==r['toolchain']['pythonLockSha256']
+          PY
+          python -m venv .venv
+          .venv/bin/python -m pip install --require-hashes --only-binary=:all: -r research/requirements.lock.txt
+      - name: Constructed qualification and cumulative Python tests
+        run: |
+          set -euo pipefail
+          PYTHONPATH=research .venv/bin/python -m pytest -q research/tests | tee evidence/qualification-development/pytest.txt
+          PYTHONPATH=research .venv/bin/python research/qualify_model.py --stage development-check --output evidence/qualification-development/qualification-development.json
+          for stage in train-validation locked-test; do
+            if PYTHONPATH=research .venv/bin/python research/qualify_model.py --stage "$stage" --output evidence/qualification-development/forbidden.json > "evidence/qualification-development/$stage-denied.txt" 2>&1; then exit 1; fi
+            grep -q 'trusted registration and stage authorization absent' "evidence/qualification-development/$stage-denied.txt"
+            test ! -e evidence/qualification-development/forbidden.json
+          done
+          test ! -e models/ml-params.json
+          test ! -e models/simple-regression.json
+          test ! -e models/ml-manifest.json
+      - name: Hash available evidence
+        if: always()
+        run: |
+          mkdir -p evidence/qualification-development
+          cd evidence/qualification-development
+          find . -type f ! -name evidence.sha256 -print0 | sort -z | xargs -0 -r sha256sum > evidence.sha256
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: balance-lab-qualification-development-${{ github.run_id }}
+          path: evidence/qualification-development/
+          retention-days: 14

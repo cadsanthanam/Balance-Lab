@@ -260,3 +260,98 @@ def test_pinned_environment_rejects_drift(monkeypatch):
     env["python"]="0.0.0"
     monkeypatch.setattr(tm,"environment",lambda:env)
     with pytest.raises(ValueError,match="pinned dependency"):tm.verify_environment()
+
+
+# Wave 6D: constructed fixtures only; no registered data or locked RNG.
+import qualify_model as qm
+
+def q_binding():
+    b={k:d.sha(("FIXTURE:"+k).encode()) for k in qm.IDENTITY if k!="candidateIdentity"}
+    b["candidateIdentity"]=d.sha(d.canonical_bytes({k:b[k] for k in ("parameterSha256","trainingConfigSha256","candidateSourceDigest")}))
+    return b
+
+def q_partition(kind="VALIDATION"):
+    # Deterministic constructed coordinates, not PCG64 or true labels.
+    ids=qm.expected_ids(kind)
+    pairs=[(m,h) for _,m,h in d.coverage_definition()] if kind=="COVERAGE" else [(.2+i*.0001,.45) for i in range(len(ids))]
+    target=[25.,6.,2.]
+    rows=[qm.gain_row(rid,m,h,target,target) for rid,(m,h) in zip(ids,pairs)]
+    partition=[dict(rowId=r["rowId"],rawFeatures=r["rawFeatures"],canonicalFeatures=r["canonicalFeatures"],featureKey=r["featureKey"],target=r["target"],status="PASS") for r in rows]
+    return d.canonical_bytes(partition),rows
+
+def test_q_gain_summary_rejected_numeric_and_null():
+    r=qm.gain_row("a",0.,.45,[25.,6.,2.],[81.,6.,2.])
+    assert r["status"]=="REJECTED" and r["mlReason"]=="GAIN_OUT_OF_BOUNDS"
+    u=qm.gain_row("b",0.,.45,[25.,6.,2.],None)
+    s=qm.summarize([r,u])
+    assert s["numericCount"]==1 and s["rejectedCount"]==2
+    assert s["perGain"][0]["mae"]==56
+    assert all(v is None for g in qm.summarize([u])["perGain"] for v in g.values())
+
+@pytest.fixture(scope="module")
+def q_validation():
+    return q_partition()
+
+def test_q_exact_threshold_missing_and_regression_not_gate(q_validation):
+    raw,base=q_validation;b=q_binding();rows=list(base)
+    # .005 exact mean, .03 exact max; 66*.03 + .02 = 2 / 400.
+    for i in range(67):
+        r=base[i];p=[25.75 if i<66 else 25.5,6.,2.]
+        rows[i]=qm.gain_row(r["rowId"],r["rawFeatures"]["mpKg"],.45,r["target"],p)
+    reg=list(base);r=base[0]
+    reg[0]=qm.gain_row(r["rowId"],r["rawFeatures"]["mpKg"],.45,r["target"],[81.,6.,2.])
+    report=qm.gain_report("VALIDATION",b,raw,d.sha(raw),rows,reg)
+    assert report["outcome"]=="PASS",report["diagnostics"]
+    assert report["summary"]["perGain"][0]["meanRelativeAbs"]==.005
+    assert report["summary"]["perGain"][0]["maxRelativeAbs"]==.03
+    assert report["summary"]["regression"]["rejectedCount"]==1
+    encoded=d.canonical_bytes(report)
+    assert qm.verify_report(encoded,d.sha(encoded),b,raw,d.sha(raw))==d.sha(encoded)
+    r=base[0];rows[0]=qm.gain_row(r["rowId"],r["rawFeatures"]["mpKg"],.45,r["target"],[math.nextafter(25.75,math.inf),6.,2.])
+    assert qm.gain_report("VALIDATION",b,raw,d.sha(raw),rows,reg)["outcome"]=="FAIL"
+    missing=qm.gain_report("VALIDATION",b,raw,d.sha(raw),base[:-1],base)
+    assert missing["actualCount"]==399 and missing["outcome"]=="FAIL" and "ML missing VAL-0400" in missing["diagnostics"]
+    assert qm.gain_report("VALIDATION",b,raw,d.sha(raw),base,base[:-1])["outcome"]=="FAIL"
+
+def test_q_report_semantic_tamper(q_validation):
+    raw,rows=q_validation;b=q_binding()
+    for bad in ([rows[0],*rows],[rows[1],rows[0],*rows[2:]]):
+        with pytest.raises(ValueError,match="duplicate/reordered"):qm.gain_report("VALIDATION",b,raw,d.sha(raw),bad,rows)
+    report=qm.gain_report("VALIDATION",b,raw,d.sha(raw),rows,rows)
+    report["summary"]["numericCount"]=0
+    data=d.canonical_bytes(report)
+    with pytest.raises(ValueError,match="semantics"):qm.verify_report(data,d.sha(data),b,raw,d.sha(raw))
+    r=dict(rows[0],error=[1,0,0])
+    with pytest.raises(ValueError,match="error fields"):qm.validate_row(r)
+    r=dict(rows[0],stability=None)
+    with pytest.raises(ValueError,match="admission"):qm.validate_row(r)
+
+@pytest.mark.parametrize("raw",[b'{"a":0,"a":1}',b'{"a":1e999}',b'{"a":1e-999}',b'{}{}',b'\xff',b'\xef\xbb\xbf{}',b'{"a": 1}',b'['*34+b'0'+b']'*34])
+def test_q_strict_bytes(raw):
+    with pytest.raises(ValueError):qm.strict_bytes(raw,d.sha(raw))
+
+def test_q_boundary_and_invariance():
+    v=qm.development_check()
+    assert v["status"]=="PASS",v["boundaryReport"]["diagnostics"]
+    r=v["boundaryReport"];s=r["summary"]
+    assert s["oneSidedCount"]==21 and s["zeroMassInvariant"] and s["failedCases"]==0
+    assert v["lockedTestStatus"]=="NOT_OPENED" and not v["modelArtifactWritten"]
+    assert len(r["rows"])==s["expectedCases"]
+    assert qm.boundary_report({k:r[k] for k in qm.IDENTITY},r["rows"][:-1])["outcome"]=="FAIL"
+
+def test_q_coverage_max_only_and_group_count():
+    raw,rows=q_partition("COVERAGE")
+    r=qm.gain_report("COVERAGE",q_binding(),raw,d.sha(raw),rows,rows)
+    assert r["plannedCount"]==119 and r["outcome"]=="PASS"
+    assert len({x["featureKey"] for x in rows})==113
+
+def test_q_lifecycle_and_denial(monkeypatch):
+    assert qm.verified_transition("FITTED","VALIDATION","PASS")=="VALIDATED_LOCKED"
+    assert qm.verified_transition("FITTED","VALIDATION","FAIL")=="FAILED"
+    assert qm.verified_transition("VALIDATED_LOCKED","TEST","PASS")=="VALIDATED_LOCKED"
+    with pytest.raises(ValueError):qm.verified_transition("FAILED","TEST","PASS")
+    with pytest.raises(ValueError):qm.verified_transition("FITTED","TEST","PASS")
+    def forbidden(*args,**kw):raise AssertionError("RNG touched")
+    monkeypatch.setattr(qm.np.random,"Generator",forbidden)
+    for stage in ("train-validation","locked-test"):
+        with pytest.raises(PermissionError):qm.require_registered(stage)
