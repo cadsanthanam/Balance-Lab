@@ -71,7 +71,7 @@ def ascending_sum(values):
     for x in values:s+=x
     return s
 def norm(a):return max(ascending_sum(abs(x) for x in r) for r in a)
-def product(a,b):
+def matrix_product(a,b):
     return [[ascending_sum(a[i][k]*b[k][j] for k in range(3)) for j in range(3)] for i in range(3)]
 def candidate_expm(a):
     n=norm(a)
@@ -81,13 +81,13 @@ def candidate_expm(a):
     if s>32:raise ArithmeticError("scaling limit")
     q=[[x/(2**s) for x in r] for r in a];term=identity();total=identity();small=0
     for j in range(1,81):
-        term=[[x/j for x in r] for r in product(term,q)]
+        term=[[x/j for x in r] for r in matrix_product(term,q)]
         total=[[total[i][k]+term[i][k] for k in range(3)] for i in range(3)]
         if not all(math.isfinite(x) for r in term+total for x in r):raise ArithmeticError("nonfinite exponential")
         small=small+1 if norm(term)<=2**-54*max(1,norm(total)) else 0
         if small==2:break
     if small!=2:raise ArithmeticError("exponential convergence")
-    for _ in range(s):total=product(total,total)
+    for _ in range(s):total=matrix_product(total,total)
     if not all(math.isfinite(x) for r in total for x in r) or total[2]!=[0.,0.,1.]:raise ArithmeticError("invalid exponential")
     return total
 def coeff(a):

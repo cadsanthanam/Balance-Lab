@@ -240,7 +240,7 @@ jobs:
            }
            results.push({role,planned:n,actual:rows.length,maxTargetDelta,maxIndependentDelta,maxTargetPole,sha256:digest});
           }
-          assert.equal(seen.size,2410);
+          if(seen.size!==2410)failures.push({rowId:null,diagnostic:'Canonical row accounting mismatch'});
           const names=fs.readdirSync(dir).sort();
           assert.deepEqual(names,['development-report.json','protocol.json','train.json','validation.json']);
           const summary={scope:'DEVELOPMENT_ONLY',lockedTestStatus:'NOT_OPENED',results,failures,passed:failures.length===0};
