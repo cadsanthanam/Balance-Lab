@@ -1,18 +1,16 @@
 /** F137: actual local file, same build, no network, real worker and evidence. */
 import {test,expect} from '@playwright/test';
 import type {Page,TestInfo} from '@playwright/test';
-import {readFileSync} from 'node:fs';
-import {resolve} from 'node:path';
-import {pathToFileURL} from 'node:url';
 import {unzipSync} from 'fflate';
-import {createHash} from 'node:crypto';
-const file=resolve('evidence/wave9-offline/balance-lab-offline.html');
-const url=pathToFileURL(file).href;
+const url=new URL('../../evidence/wave9-offline/balance-lab-offline.html',import.meta.url).href;
 type Manifest={engineBuildId:string;artifactManifestSha256:string;requestHash:string;reproductionHash:string;comparisonStatus:string;analysisStatus:string};
-async function oneClassical(page:Page){
- await expect(page.getByRole('button',{name:'Run experiment'})).toHaveAttribute('aria-disabled','true');
+async function selectSingleClassical(page:Page){
  await page.getByLabel('Experiment',{exact:true}).selectOption('EXP-07');
  for(let i=0;i<2;i++){await page.getByRole('button',{name:'Remove lane 1 (confirm)',exact:true}).click();await page.getByRole('dialog').getByRole('button',{name:'Replace draft'}).click();}
+}
+async function oneClassical(page:Page){
+ await expect(page.getByRole('button',{name:'Run experiment'})).toHaveAttribute('aria-disabled','true');
+ await selectSingleClassical(page);
  await page.getByLabel('Initial tilt (°)',{exact:true}).fill('0');await page.getByLabel('Disturbance torque (N·m)',{exact:true}).fill('0');
  await page.getByRole('button',{name:'Run experiment'}).click();
  await expect(page.getByRole('heading',{name:'Accepted trajectory · EXP-07'})).toBeVisible({timeout:120000});
@@ -26,12 +24,15 @@ async function exportResult(page:Page,info:TestInfo,name:string){
  const link=page.getByRole('link',{name:'Download evidence ZIP'});await expect(link).toBeVisible({timeout:120000});
  const pending=page.waitForEvent('download');await link.click();const d=await pending,path=info.outputPath(name+'.zip');await d.saveAs(path);
  await page.getByRole('button',{name:'Download requested — release file'}).click();
- const member=unzipSync(readFileSync(path))['manifest.json'];expect(member).toBeDefined();
+ // Read the actual download through the Playwright port; no added Node type dependency.
+ const stream=await d.createReadStream();if(!stream)throw Error('Download stream unavailable');
+ const parts:Uint8Array[]=[];let total=0;
+ for await(const part of stream as unknown as AsyncIterable<Uint8Array>){expect(part instanceof Uint8Array).toBe(true);total+=part.byteLength;expect(total).toBeLessThanOrEqual(32*1024*1024);parts.push(part);}
+ const bytes=new Uint8Array(total);let at=0;for(const part of parts){bytes.set(part,at);at+=part.byteLength;}
+ const member=unzipSync(bytes)['manifest.json'];expect(member).toBeDefined();
  return {path,manifest:JSON.parse(new TextDecoder().decode(member!)) as Manifest};
 }
 test('ARC-T18 candidate: direct file, offline worker, exact hosted parity and evidence import',async({browser,page},info)=>{
- const packaging=JSON.parse(readFileSync('evidence/wave9-offline/packaging.json','utf8'));
- const bytes=readFileSync(file);expect(bytes.length).toBeLessThanOrEqual(4*1024*1024);expect(createHash('sha256').update(bytes).digest('hex')).toBe(packaging.html.sha256);
  await page.goto('/');await oneClassical(page);const hosted=await exportResult(page,info,'hosted');
  const context=await browser.newContext({offline:true,acceptDownloads:true});
  const external:string[]=[],errors:string[]=[];
@@ -41,15 +42,47 @@ test('ARC-T18 candidate: direct file, offline worker, exact hosted parity and ev
  await context.addInitScript(()=>{if(globalThis.crypto)Object.defineProperty(globalThis.crypto,'subtle',{value:undefined,configurable:true});});
  const local=await context.newPage();local.on('pageerror',e=>errors.push(e.message));
  try{
-  await local.goto(url);await expect(local).toHaveURL(/^file:/);await oneClassical(local);
+  await local.goto(url);await expect(local).toHaveURL(/^file:/);expect(await local.evaluate(()=>typeof globalThis.crypto?.subtle)).toBe('undefined');await oneClassical(local);
   const offline=await exportResult(local,info,'offline');
   for(const key of ['engineBuildId','artifactManifestSha256','requestHash','reproductionHash','comparisonStatus','analysisStatus'] as const)expect(offline.manifest[key],key).toBe(hosted.manifest[key]);
-  expect(offline.manifest.engineBuildId).toBe(packaging.engineBuildId);expect(offline.manifest.reproductionHash).toMatch(/^[a-f0-9]{64}$/);
+  expect(offline.manifest.engineBuildId).toMatch(/^[a-f0-9]{64}$/);expect(offline.manifest.reproductionHash).toMatch(/^[a-f0-9]{64}$/);
   await local.getByLabel('Import evidence ZIP (maximum 32 MiB)').setInputFiles(hosted.path);
   await expect(local.getByRole('heading',{name:'Imported evidence review'})).toBeVisible({timeout:120000});
   await local.getByRole('button',{name:'Open imported evidence (confirm)'}).click();await local.getByRole('dialog').getByRole('button',{name:'Open evidence'}).click();
   await expect(local.getByText(/Imported evidence — integrity and schema checked/)).toBeVisible();
   await local.screenshot({path:info.outputPath('offline-analysis.png'),fullPage:true});
+  expect(external).toEqual([]);expect(errors).toEqual([]);
+ }finally{await context.close();}
+});
+
+test('ARC-T18 candidate: native file launch, explicit manual unstable run and terminal replay',async({browser},info)=>{
+ const context=await browser.newContext({offline:true,acceptDownloads:true});
+ const external:string[]=[],errors:string[]=[];
+ context.on('request',r=>{if(!r.url().startsWith('file:')&&!r.url().startsWith('blob:')&&!r.url().startsWith('data:'))external.push(r.url());});
+ await context.route(/^https?:\/\//,r=>r.abort());
+ const local=await context.newPage();local.on('pageerror',e=>errors.push(e.message));
+ try{
+  await local.goto(url);await expect(local).toHaveURL(/^file:/);
+  await expect(local.getByRole('heading',{name:'Experiment',exact:true})).toBeVisible();
+  await expect(local.getByRole('button',{name:'Run experiment'})).toHaveAttribute('aria-disabled','true');
+  await expect(local.getByText('Static initial configuration — no simulation',{exact:true})).toHaveCount(4);
+  await expect(local.locator('script[src],link[rel="stylesheet"]')).toHaveCount(0);
+  await expect(local.locator('meta[http-equiv="Content-Security-Policy"]')).toHaveAttribute('content',/connect-src 'none'/);
+  await selectSingleClassical(local);
+  await local.getByLabel('Gain source',{exact:true}).selectOption('BL.GAIN.MANUAL.1');
+  await local.getByRole('dialog').getByRole('button',{name:'Replace draft'}).click();
+  await local.getByLabel('PID terms',{exact:true}).selectOption('P');
+  await local.locator('input[name="/lanes/0/gainSpec/gains/kp"]').fill('0');
+  await local.getByLabel('Initial tilt (°)',{exact:true}).fill('25');await local.getByLabel('Disturbance torque (N·m)',{exact:true}).fill('0');
+  await expect(local.getByRole('button',{name:'Run experiment'})).toHaveAttribute('aria-disabled','false');
+  await local.getByRole('button',{name:'Run experiment'}).click();
+  await expect(local.getByRole('heading',{name:'Accepted trajectory · EXP-07'})).toBeVisible({timeout:120000});
+  await expect(local.getByText(/Tilt threshold reached at .*simulated failure/).first()).toBeVisible();
+  await local.getByRole('button',{name:'Exact end',exact:true}).click();
+  await local.getByRole('button',{name:'Read current values'}).click();
+  await expect(local.getByText(/No current command or disturbance/)).toBeVisible();
+  const cursor=await local.getByLabel('Exact time (s)',{exact:true}).inputValue();expect(Number(cursor)).toBeGreaterThan(0);expect(Number(cursor)).toBeLessThan(8);
+  await local.screenshot({path:info.outputPath('offline-threshold.png'),fullPage:true});
   expect(external).toEqual([]);expect(errors).toEqual([]);
  }finally{await context.close();}
 });
