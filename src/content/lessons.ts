@@ -25,3 +25,15 @@ export const SOURCE_LABELS:Readonly<Record<PublicGainSourceId,string>>=Object.fr
  'BL.GAIN.CONTINUOUS.1':'Continuous-design PID',
 });
 export const AW_LABELS:Readonly<Record<AntiWindup,string>>=Object.freeze({NONE:'None',CONDITIONAL:'Conditional integration',BACK_CALCULATION:'Back-calculation'});
+
+
+/** Teaching variables are conceptual descriptions, not a second preset registry. */
+export const LESSON_INTERPRETATION:Readonly<Record<ExperimentId,Readonly<{independent:string;dependent:string;controlled:string;pitfall:string;reference:string}>>>=Object.freeze({
+ 'EXP-01':Object.freeze({independent:'Manual PID term selection',dependent:'Angle, rate, torque, settling and local poles',controlled:'Plant, initial state, disturbance, cap and sample period',pitfall:'The variants are not separately optimized; completion does not establish stability.',reference:'SSOT-02; SSOT-04 §8.3'}),
+ 'EXP-02':Object.freeze({independent:'Gain source within a run; payload mass between runs',dependent:'Physical outcome, resolved gains, RMS and effort',controlled:'Common scenario within a run; height and other settings between mass runs',pitfall:'A change in mass does not necessarily increase open-loop growth.',reference:'SSOT-01; SSOT-02; SSOT-04 §8.3'}),
+ 'EXP-03':Object.freeze({independent:'Gain source; signed pulse between runs',dependent:'Recovery and response during the intended windows',controlled:'Plant, initial condition, cap and sampling',pitfall:'Brief band entry is not sustained recovery; zero pulse has no recovery time.',reference:'SSOT-03; SSOT-04 §8.3'}),
+ 'EXP-04':Object.freeze({independent:'Gain source; actuator cap between runs',dependent:'Requested and applied torque, clipping and physical outcome',controlled:'Other physical and time settings',pitfall:'Local stability does not guarantee balance under saturation.',reference:'SSOT-02; SSOT-04 §8.3'}),
+ 'EXP-05':Object.freeze({independent:'Anti-windup mode',dependent:'Integral state, clipping and recovery',controlled:'Same resolved gain triple and scenario',pitfall:'At-limit is not the same as clipping; proposed integral update is not an executed command.',reference:'SSOT-02; SSOT-04 §8.3'}),
+ 'EXP-06':Object.freeze({independent:'Gain source',dependent:'Admitted gains and matched closed-loop outcomes',controlled:'Same configured plant and execution kernel',pitfall:'One favourable run is not evidence of AI superiority; exact scheduling is available.',reference:'SSOT-05; SSOT-04 §8.3'}),
+ 'EXP-07':Object.freeze({independent:'Gain source; sample period between runs',dependent:'Sampled poles and nonlinear outcomes',controlled:'Plant and remaining scenario settings',pitfall:'Continuous local poles alone do not establish sampled stability.',reference:'SSOT-02; SSOT-03; SSOT-04 §8.3'}),
+});

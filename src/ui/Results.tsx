@@ -32,7 +32,9 @@ export function ResultHeading({session:s}:{session:Session}){
 }
 export function MetricCell({metric:m,diagnostic=false}:{metric:MetricValue|undefined;diagnostic?:boolean}){
  if(!m)return <span>— Not evaluated</span>;
- const value=m.status==='VALID'&&m.value!==null?displayNumber(m.value,m.unit):'— '+status[m.status];
+ const convert=m.unit==='1'?100:m.unit==='rad²·s'?(180/Math.PI)**2:m.unit.startsWith('rad')?180/Math.PI:1;
+ const unit=m.unit==='1'?'%':m.unit.replace('rad','°');
+ const value=m.status==='VALID'&&m.value!==null?displayNumber(m.value*convert,unit):'— '+status[m.status];
  return <div className="bl-stack"><span>{value}{diagnostic&&m.status==='VALID'?' · Observed diagnostic only':''}</span>{m.diagnostic&&<span className="bl-small">{m.diagnostic}</span>}
  <details><summary>Exact SI and window</summary><p>{m.value===null?'No numeric value':String(m.value)+' '+m.unit}. {status[m.status]}. {m.windowId}: {m.window?m.window.startS+'–'+m.window.endS+' s; duration '+m.window.durationS+' s':'No applicable endpoints'}.</p></details></div>;
 }

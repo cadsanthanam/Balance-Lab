@@ -12,20 +12,21 @@ export function reproductionAvailable(s:Session):boolean{
 }
 /** URL lease is bound to one generated download. Cleanup on replacement/unmount. */
 function DownloadLink({session:s,dispatch}:ViewProps){
- const d=s.download,[link,setLink]=useState<{bytes:ArrayBuffer;url:string}|null>(null),[failure,setFailure]=useState<string|null>(null);
+ const d=s.download,[link,setLink]=useState<{key:string;url:string}|null>(null),[failure,setFailure]=useState<string|null>(null),[requested,setRequested]=useState<string|null>(null),[retry,setRetry]=useState(0);
+ const key=d.bytes?d.identity+':'+d.sha256+':'+d.format:null;
  useEffect(()=>{
-  if(!d.bytes)return;
+  if(!d.bytes||key===null){setLink(null);return;}
   let url:string|null=null;
-  try{url=URL.createObjectURL(new Blob([d.bytes],{type:d.format==='CSV'?'text/csv;charset=utf-8':'application/zip'}));setLink({bytes:d.bytes,url});setFailure(null);}
+  try{url=URL.createObjectURL(new Blob([d.bytes],{type:d.format==='CSV'?'text/csv;charset=utf-8':'application/zip'}));setLink({key,url});setFailure(null);}
   catch{setFailure('Browser could not prepare the local download. Retain the bytes and retry the view.');}
   return ()=>{if(url!==null)URL.revokeObjectURL(url);};
- },[d.bytes,d.format]);
+ },[d.bytes,d.format,key,retry]);
  if(d.status!=='AVAILABLE'||!d.bytes)return d.status==='DELIVERED_TO_BROWSER'?<p role="status">Download requested — disk saving is not confirmed.{d.format==='CSV'?' Summary only; full trace evidence has not been marked exported.':''}</p>:d.status==='BUILDING'?<p role="status">Preparing {d.format==='CSV'?'summary CSV':'evidence ZIP'}…</p>:d.status==='FAILED'||d.status==='CANCELLED'?<p>{d.status==='FAILED'?'Export failed; retry from retained evidence.':'Export cancelled; retained evidence is unchanged.'}</p>:null;
  return <div className="bl-panel bl-stack"><h3>Generated file</h3><p>{d.filename} · {d.bytes.byteLength} bytes · {d.format==='CSV'?'original summary only':'scientific archive'}</p><p>Source identity: <code>{d.identity}</code></p><p>SHA-256: <code>{d.sha256}</code></p>
- {failure&&<p className="bl-error">{failure}</p>}
- {link?.bytes===d.bytes&&<a className="bl-button" href={link.url} download={d.filename??undefined}>Download {d.format==='CSV'?'summary CSV':'evidence ZIP'}</a>}
+ {failure&&<><p className="bl-error">{failure}</p><button type="button" onClick={()=>setRetry(v=>v+1)}>Retry download preparation</button></>}
+ {key!==null&&link?.key===key&&<a className="bl-button" href={link.url} download={d.filename??undefined} onClick={()=>setRequested(key)}>Download {d.format==='CSV'?'summary CSV':'evidence ZIP'}</a>}
  <p className="bl-help">If the download is blocked, retry the link. Confirm handoff only after requesting the download. The browser cannot verify saving to disk.</p>
- <div className="bl-actions"><button type="button" disabled={link?.bytes!==d.bytes||s.active!==null} onClick={()=>dispatch({type:'DOWNLOAD_HANDOFF',identity:d.identity!,sha256:d.sha256!})}>Download requested — release file</button><button type="button" disabled={s.active!==null} onClick={()=>dispatch({type:'DISCARD_DOWNLOAD'})}>Discard generated file</button></div></div>;
+ <div className="bl-actions"><button type="button" disabled={key===null||link?.key!==key||requested!==key||s.active!==null} onClick={()=>dispatch({type:'DOWNLOAD_HANDOFF',identity:d.identity!,sha256:d.sha256!})}>Download requested — release file</button><button type="button" disabled={s.active!==null} onClick={()=>dispatch({type:'DISCARD_DOWNLOAD'})}>Discard generated file</button></div></div>;
 }
 function Review({session:s,dispatch}:ViewProps){
  const p=s.pending;if(!p)return null;const e=p.evidence,r=e?evidenceMetadata(e.result):null;

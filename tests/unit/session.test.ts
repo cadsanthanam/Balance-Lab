@@ -99,6 +99,9 @@ describe('Wave 7C replay and bounded read queries',()=>{
   const until=(p:(s:Session)=>boolean)=>new Promise<void>((resolve,reject)=>{if(p(c.state)){resolve();return;}const stop=c.subscribe(s=>{if(p(s)){clearTimeout(timer);stop();resolve();}}),timer=setTimeout(()=>{stop();reject(Error('Session timeout: '+c.state.notice));},30000);});
   try{c.dispatch({type:'PRESET',id:'EXP-07'});c.dispatch({type:'LANES',factor:'GAIN_SOURCE',lanes:config.lanes});c.dispatch({type:'CONFIRM',yes:true});c.dispatch({type:'EDIT',path:'/theta0Rad',raw:'0'});c.dispatch({type:'RUN',now:0});await until(s=>s.committed!==null);const original=c.state.committed!.result;
    c.dispatch({type:'EDIT',path:'/plant/mpKg',raw:'.123'});expect(settingsDiffer(c.state)).toBe(true);
+   c.dispatch({type:'EXPORT',target:'COMMITTED',format:'CSV'});await until(s=>s.download.status==='AVAILABLE');const csv=c.state.download;
+   expect(csv.format).toBe('CSV');expect(new TextDecoder().decode(csv.bytes!).startsWith('lane_id,source_id,preflight_status')).toBe(true);
+   c.dispatch({type:'DOWNLOAD_HANDOFF',identity:csv.identity!,sha256:csv.sha256!});expect(c.state.committed?.downloaded).toBe(false);expect(c.state.committed?.result).toBe(original);
    c.dispatch({type:'EXPORT',target:'COMMITTED'});await until(s=>s.download.status==='AVAILABLE');const d=c.state.download,copy=d.bytes!.slice(0);expect(d.identity).toBe(get(sourceIdentity(original)));
    c.dispatch({type:'DOWNLOAD_HANDOFF',identity:d.identity!,sha256:d.sha256!});expect(c.state.committed?.downloaded).toBe(true);
    c.dispatch({type:'IMPORT',bytes:copy,now:0});await until(s=>s.pending?.kind==='IMPORT');expect(c.state.committed?.result).toBe(original);expect(copy.byteLength).toBe(0);

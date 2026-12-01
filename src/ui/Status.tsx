@@ -40,7 +40,7 @@ export function timingLabel(t:TimingOutcome|null):string{
 export function LaneStatus({lane,timeS}:{lane:Pick<LaneResult,'preflight'|'executionStatus'|'terminalReason'|'executionDiagnostic'|'analysisStatus'|'analysisDiagnostic'|'stability'|'initialSettling'|'recovery'>;timeS:number|null}){
   return <div className="bl-stack">
     <dl className="bl-pair">
-      <dt>Preflight</dt><dd>{lane.preflight.status==='ACCEPTED'?'Accepted':'Rejected'}</dd>
+      <dt>Preflight</dt><dd>{lane.preflight.status==='ACCEPTED'?'Accepted':lane.preflight.status==='REJECTED'?'Rejected':'Not executed'}</dd>
       <dt>Physical outcome</dt><dd>{physicalLabel(lane,timeS)}</dd>
       <dt>Observed time</dt><dd>{displayNumber(timeS,'s')}</dd>
       <dt>Continuous local analysis</dt><dd>{localLabel(lane.stability?.continuous.status)}</dd>

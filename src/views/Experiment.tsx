@@ -17,7 +17,7 @@ export function Experiment(props:ViewProps){
  const {session:s,dispatch}=props,r=s.committed?.result;
  return <Workspace configuration={<ConfigFields {...props}><LaneSettings {...props}/></ConfigFields>}>
  <SessionStatus session={s}/>
- {!r?<section className="bl-panel bl-stack"><h2>Initial configuration — not a trajectory</h2>{s.draft.canonical?<><SettingsStrip config={s.draft.canonical}/><DraftPendulum config={s.draft.canonical}/></>:<p>Invalid configuration. Correct the draft to display its initial pose.</p>}</section>:<><Apparatus {...props}/><ReplayControls {...props}/></>}
+ {!r?<section className="bl-panel bl-stack"><h2>Initial configuration — not a trajectory</h2>{s.draft.canonical?<><SettingsStrip config={s.draft.canonical}/><DraftPendulum config={s.draft.canonical}/></>:<p>Invalid configuration. Correct the draft to display its initial pose.</p>}</section>:<><Apparatus key={s.committed!.identity} {...props}/><ReplayControls {...props}/></>}
  <Results {...props} compact/>
  {r&&<><Plots session={s} dispatch={dispatch}/><a href="#analysis">Inspect analysis</a></>}
  <EvidenceActions {...props}/>

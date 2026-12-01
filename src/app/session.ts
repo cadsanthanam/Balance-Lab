@@ -253,8 +253,8 @@ export function reduceSession(s:Session,e:Event):Transition{
   case 'IMPORT':if(idle()&&!blocked()&&e.bytes instanceof ArrayBuffer&&e.bytes.byteLength>=22&&e.bytes.byteLength<=ZIP_BYTE_LIMIT){pause(e.now);launch('IMPORT',null,null,null,[],e.bytes);}else notice('Import unavailable: active operation, evidence slot or byte limit');break;
   case 'EXPORT':if(idle()&&!n.download.bytes){
    const v=e.target==='PENDING'?n.pending?.evidence:n.committed;
-   if(!v||!v.result.lanes.some(l=>l.trace)){notice('No trace-bearing evidence selected');break;}
-   if(traceBearing(n.pending)&&n.committed){notice('Two retained trace sets; explicitly release one before export');break;}
+   if(!v){notice('No evidence selected');break;}
+   if(n.pending?.evidence&&n.committed){notice('Two retained evidence sets; explicitly release one before export');break;}
    const format=e.format??'ZIP',subset=format==='ZIP'&&e.includeSubset===true?(e.target==='COMMITTED'?n.presentation.subset:v.subset):null;
    update({download:{...noDownload,format,status:'BUILDING',identity:v.identity}});launch('EXPORT',null,v.result,subset);
   }break;
@@ -358,6 +358,7 @@ export class SessionController{
      if(!csv.ok){this.dispatch({type:'TERMINAL',token,response:csv});return;}
      const b=csv.value.bytes;
      if(!(b.buffer instanceof ArrayBuffer)||b.byteOffset!==0||b.byteLength!==b.buffer.byteLength)throw Error('Summary buffer not compact');
+     this.client.release(zip.bytes);
      this.dispatch({type:'SUMMARY_READY',token,identity:zip.evidenceIdentity,bytes:b.buffer,filename:zip.filename.replace(/-evidence\.zip$/,'-summary.csv'),sha256:csv.value.sha256});
     }finally{this.client.release(zip.bytes);}
    }else if(!this.closed&&this.current.active?.token===token)this.dispatch({type:'TERMINAL',token,response:r});

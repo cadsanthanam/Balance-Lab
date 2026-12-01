@@ -2,7 +2,7 @@
 import type {FormEvent,ReactNode} from 'react';
 import type {Session,Event} from '../app/session.js';
 import {readiness} from '../app/session.js';
-import {LESSONS,lessonFor} from '../content/lessons.js';
+import {LESSONS,lessonFor,LESSON_INTERPRETATION} from '../content/lessons.js';
 import type {ExperimentConfig,ExperimentId} from '../core/contracts.js';
 type Dispatch=(event:Event)=>void;
 const FIELDS=[
@@ -51,7 +51,7 @@ export function ConfigFields({session,dispatch,now,children}:{session:Session;di
       <button type="button" onClick={()=>dispatch({type:'PRESET',id:d.origin})}>Reset draft</button>
     </div>
     <a href="#bl-settings" onClick={e=>{e.preventDefault();document.getElementById('bl-settings')?.focus();}}>Edit settings</a>
-    <details><summary>Experiment guidance</summary><div className="bl-stack"><p>{lesson.context}</p><ol>{lesson.steps.map(s=><li key={s}>{s}</li>)}</ol><p>{lesson.comparison}</p><p>{lesson.interpretation}</p></div></details>
+    <details><summary>Experiment guidance</summary><div className="bl-stack"><p>{lesson.context}</p><ol>{lesson.steps.map(s=><li key={s}>{s}</li>)}</ol><p>{lesson.comparison}</p><p>{lesson.interpretation}</p><p>Independent variable: {LESSON_INTERPRETATION[lesson.id].independent}. Dependent measures: {LESSON_INTERPRETATION[lesson.id].dependent}. Controlled variables: {LESSON_INTERPRETATION[lesson.id].controlled}.</p><p>{LESSON_INTERPRETATION[lesson.id].pitfall}</p><p>Reference: {LESSON_INTERPRETATION[lesson.id].reference}. <a href="#theory">Theory</a></p></div></details>
     <h3 id="bl-settings" tabIndex={-1}>Physical settings</h3>
     {FIELDS.map(f=><Field key={f.path} {...f} session={session} dispatch={dispatch} help={f.path==='/plant/hM'&&d.fields['/plant/mpKg']?.lastValidSI===0?f.help+' Position does not affect this unloaded model.':f.help}/>)}
     <div className="bl-field"><label htmlFor="bl-ts">Controller sample period (ms)</label>

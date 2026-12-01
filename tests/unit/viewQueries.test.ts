@@ -100,3 +100,64 @@ describe('Wave 8B nontrivial accepted traces and reduced poles',()=>{
   const html=render(createElement(Pendulum,{result:r,laneId:'lane-1',cursorS:8}));expect(html).toContain('terminal pose retained');expect(html).toContain('No current command');expect(html).toContain('0 kg at');expect(html).not.toContain('fill="var(--bl-accent)" stroke="var(--bl-text)"');
  },180000);
 });
+
+
+import {Results,MetricCell,METRIC_LABELS} from '../../src/ui/Results.js';
+import {ModelCard} from '../../src/ui/ModelCard.js';
+import {EvidenceActions} from '../../src/ui/EvidenceActions.js';
+import {Experiment} from '../../src/views/Experiment.js';
+import {Controller} from '../../src/views/Controller.js';
+import {Analysis} from '../../src/views/Analysis.js';
+import {Theory} from '../../src/views/Theory.js';
+import {evidenceMetadata,snapshotDescription,eligibleSubsetLanes} from '../../src/app/viewQueries.js';
+import {METRIC_REGISTRY} from '../../src/core/contracts.js';
+import {LESSON_INTERPRETATION} from '../../src/content/lessons.js';
+import {extractGeneratedSummary,packZip} from '../../src/evidence/package.js';
+import {encodeCsv,CSV_HEADERS} from '../../src/evidence/csv.js';
+const props=(s:Session)=>({session:s,dispatch:()=>{},now:()=>0});
+describe('Wave 8C scientific screen and evidence presentation',()=>{
+ it('metadata projection does not expose mutable numerical columns',async()=>{
+  const r=await fixture(),m=evidenceMetadata(r);
+  expect(m.lanes[0]?.hasTrace).toBe(true);expect(m.lanes[0]?.terminal).toBe(r.lanes[0]?.trace?.terminal);
+  for(const k of ['trace','states','segments','commandNumbers','commandFlags'])expect(k in m.lanes[0]!).toBe(false);
+  expect(Object.isFrozen(m.lanes)).toBe(true);expect(get(snapshotDescription(r,'lane-1',8))).toContain('No current command or disturbance');
+  expect(eligibleSubsetLanes(r)).toEqual(['lane-1']);
+ },180000);
+ it('all original metric labels; signed exact SI and unavailable values',()=>{
+  expect(Object.keys(METRIC_LABELS).sort()).toEqual(METRIC_REGISTRY.map(([k])=>k).sort());
+  const m={id:'final_angle' as const,unit:'rad' as const,value:-.1,status:'VALID' as const,windowId:'F' as const,window:{id:'F' as const,startS:0,endS:8,durationS:8},diagnostic:null};
+  const html=render(createElement(MetricCell,{metric:m}));expect(html).toContain('−5.73');expect(html).toContain('-0.1 rad');
+  const censored=render(createElement(MetricCell,{metric:{...m,value:null,status:'CENSORED'}}));expect(censored).toContain('Censored');expect(censored).toContain('No numeric value');expect(censored).not.toContain('−5.73');
+ });
+ it('committed original windows, no singleton C, no automatic rank',async()=>{
+  const s=await session(),html=render(createElement(Results,props(s)));expect(html).toContain('Physical outcomes and analysis');expect(html.indexOf('Physical outcomes and analysis')).toBeLessThan(html.indexOf('Detailed scientific metrics'));
+  expect(html).toContain('Energy-balance residual');expect(html).toContain('not electrical energy');expect(html).not.toContain('<option value="C">');
+  const edited=reduceSession(s,{type:'EDIT',path:'/plant/mpKg',raw:'.321'}).state;
+  expect(render(createElement(Results,props(edited)))).toContain('Showing previous experiment. Edited settings have not been executed.');
+ },180000);
+ it('unavailable learned model has no invented gain or qualification score',()=>{
+  const html=render(createElement(ModelCard,{session:initSession(build)}));expect(html).toContain('No approved learned model');expect(html).toContain('371 learned parameters');expect(html).toContain('No learned inference result');expect(html).toContain('unavailable for approved production inference');
+  expect(Object.keys(LESSON_INTERPRETATION).length).toBe(7);
+ });
+ it('four views render without fake traces or current commands before Run',()=>{
+  const s=initSession(build);
+  expect(render(createElement(Experiment,props(s)))).toContain('Static initial configuration — no simulation');
+  expect(render(createElement(Controller,props(s)))).toContain('Draft preflight — no simulation');
+  const a=render(createElement(Analysis,props(s)));expect(a).toContain('No committed result');expect(a).toContain('Import evidence ZIP');expect(a).not.toContain('Detailed scientific metrics');
+  const t=render(createElement(Theory,props(s)));expect(t).toContain('I = 0.12');expect(t).toContain('Illustrative geometry only');expect(t).toContain('Open EXP-07 as draft');
+ });
+ it('read-only committed views, export and import identity without fabricated save',async()=>{
+  const s=await session(),p=props(s);
+  expect(render(createElement(Analysis,p))).toContain('Accepted state data');
+  expect(render(createElement(EvidenceActions,p))).toContain('Full archive handoff not confirmed');
+  const x=reduceSession(s,{type:'EXPORT',target:'COMMITTED',format:'CSV'});expect(x.state.download.format).toBe('CSV');expect(x.state.active?.subset).toBeNull();expect(x.state.active?.source).toBe(s.committed!.result);
+  const stale=reduceSession(x.state,{type:'SUMMARY_READY',token:x.state.active!.token+1,identity:s.committed!.identity,bytes:new ArrayBuffer(24),filename:'summary.csv',sha256:'c'.repeat(64)}).state;expect(stale.download.status).toBe('BUILDING');
+ },180000);
+ it('bounded summary extraction preserves actual worker CSV bytes',async()=>{
+  // Constructed package fixture, not imported or committed scientific evidence.
+  const csv=await encodeCsv(CSV_HEADERS.summary,[],344),zip=await packZip(new Map([['summary.csv',csv]]));
+  expect(zip.buffer).toBeInstanceOf(ArrayBuffer);
+  const r=get(await extractGeneratedSummary(zip.buffer as ArrayBuffer));expect(r.bytes).toEqual(csv);
+  expect((await extractGeneratedSummary(new ArrayBuffer(22))).ok).toBe(false);
+ });
+});
