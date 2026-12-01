@@ -106,3 +106,66 @@ describe('Wave 7C replay and bounded read queries',()=>{
   }finally{c.dispose();}
  },180000);
 });
+
+
+// Wave 8A component markup: actual React server renderer, not browser acceptance.
+import {createElement} from 'react';
+import {renderToStaticMarkup} from 'react-dom/server';
+import {Shell,Workspace,ROUTES,routeTitle} from '../../src/ui/Shell.js';
+import {ConfigFields} from '../../src/ui/ConfigFields.js';
+import {SessionStatus,LaneStatus,displayNumber,localLabel,timingLabel,physicalLabel} from '../../src/ui/Status.js';
+import {LESSONS,lessonFor,FDP_QUICK_PATH,SOURCE_LABELS} from '../../src/content/lessons.js';
+const render=(s:Session)=>renderToStaticMarkup(createElement(Shell,{session:s,version:'Candidate',children:createElement(Workspace,{configuration:createElement(ConfigFields,{session:s,dispatch:()=>{},now:()=>0}),children:createElement(SessionStatus,{session:s})})}));
+describe('Wave 8A rendered shell and configuration components',()=>{
+ it('four shared routes, single main and H1, skip link before navigation, active route',()=>{
+  for(const [route,title] of ROUTES){
+   const s=dispatch(initSession(build),{type:'ROUTE',route,now:0}),html=render(s);
+   expect(routeTitle(route)).toBe(title);
+   expect(html.match(/<h1>/g)?.length).toBe(1);
+   expect(html.match(/<main /g)?.length).toBe(1);
+   expect(html.indexOf('Skip to main content')).toBeLessThan(html.indexOf('<nav'));
+   expect(html).toContain('href="'+route+'" aria-current="page"');
+   expect(html).toContain('Numerical simulation · fixed-pivot pendulum · ideal sensing and torque-limited actuation');
+   expect(html).toContain('Phase 1 · FDP edition · Candidate');
+   expect(s.draft.origin).toBe('EXP-02');
+   expect(s.committed).toBeNull();
+  }
+ });
+ it('native labels, units, raw invalid text and focusable guarded run',()=>{
+  const s=dispatch(initSession(build),{type:'EDIT',path:'/plant/mpKg',raw:'1e'}),html=render(s);
+  expect(html).toContain('for="field-plant-mpKg"');
+  expect(html).toContain('Payload mass (kg)');
+  expect(html).toContain('value="1e"');
+  expect(html).toContain('aria-invalid="true"');
+  expect(html).toContain('field-plant-mpKg-error');
+  expect(html).toContain('aria-disabled="true" aria-describedby="bl-config-error">Run experiment');
+  expect(html).not.toContain('placeholder=');
+  expect(html).toContain('name="/tsUs"');
+  expect(html).toContain('name="/hmaxUs"');
+  expect(html).toContain('No committed result');
+ });
+ it('exact seven lessons and bounded guidance; unchanged preset registry',()=>{
+  expect(LESSONS.map(l=>l.id)).toEqual(['EXP-01','EXP-02','EXP-03','EXP-04','EXP-05','EXP-06','EXP-07']);
+  expect(FDP_QUICK_PATH).toEqual(['EXP-02','EXP-06']);
+  for(const l of LESSONS){
+   expect(lessonFor(l.id)).toBe(l);expect(l.steps.length).toBeLessThanOrEqual(4);
+   expect(get(makePreset(l.id)).experimentId).toBe(l.id);expect(l.question.length).toBeGreaterThan(0);
+  }
+  expect(SOURCE_LABELS['BL.GAIN.FIXED_MINIMAX.1']).toBe('Fixed PID — minimax design');
+  expect(Object.keys(SOURCE_LABELS).length).toBe(6);
+ });
+ it('scientific labels preserve null, nonzero precision, and independent axes',async()=>{
+  expect(displayNumber(null)).toBe('—');expect(displayNumber(-1e-8,'rad')).toBe('−1.00e−8 rad');
+  expect(localLabel('BOUNDARY')).toBe('Near stability boundary');
+  expect(timingLabel(null)).toBe('Not evaluated');
+  expect(physicalLabel({executionStatus:'TERMINATED',terminalReason:'HORIZON_REACHED'},8)).toBe('Completed 8 s');
+  expect(physicalLabel({executionStatus:'INCOMPLETE',terminalReason:'NUMERICAL_FAULT'},.1)).toBe('Incomplete — numerical issue');
+  const r=await fixture(),lane=r.lanes[0]!;
+  const html=renderToStaticMarkup(createElement(LaneStatus,{lane,timeS:lane.trace?.terminal.tS??null}));
+  expect(html).toContain('Completed 8 s');expect(html).toContain('Continuous local analysis');expect(html).toContain('Discrete local analysis');expect(html).toContain('Metric analysis');
+ },180000);
+ it('old evidence is visibly distinguished after an edit, without fake new result',async()=>{
+  const r=await fixture();let s=terminal(start(),r);s=dispatch(s,{type:'EDIT',path:'/plant/mpKg',raw:'.123'});
+  const html=render(s);expect(html).toContain('Draft changed');expect(html).toContain('Showing previous committed settings');expect(s.committed?.result).toBe(r);
+ },180000);
+});

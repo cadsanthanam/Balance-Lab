@@ -1,4 +1,5 @@
 /** Persistent shell. Hash/history and document title effects are owned by App. */
+import {useRef} from 'react';
 import type {ReactNode} from 'react';
 import type {Session} from '../app/session.js';
 import {headerStatus,settingsDiffer} from '../app/session.js';
@@ -12,11 +13,12 @@ export function routeTitle(route:Session['presentation']['route']):string {
   return ROUTES.find(([id])=>id===route)?.[1]??'Experiment';
 }
 export function Shell({session,version,children}:{session:Session;version:string;children:ReactNode}){
+  const main=useRef<HTMLElement>(null);
   const route=session.presentation.route;
   const status=headerStatus(session);
   const labels:Record<string,string>={READY:'Ready',INVALID:'Check settings',PREFLIGHT:'Validating',SIMULATE:'Running simulation',ANALYZE:'Analyzing',CANCELLING:'Cancelling',IMPORT:'Checking import',EXPORT:'Preparing evidence',SUBSET:'Calculating comparison',RESULTS:'Results available',INCOMPLETE:'Incomplete'};
   return <>
-    <a className="bl-skip" href="#bl-main">Skip to main content</a>
+    <a className="bl-skip" href="#bl-main" onClick={e=>{e.preventDefault();main.current?.focus();}}>Skip to main content</a>
     <header className="bl-header">
       <div className="bl-container bl-header-inner">
         <div className="bl-brand"><strong>Balance Lab</strong><span className="bl-small">Phase 1 · FDP edition · {version}</span></div>
@@ -32,7 +34,7 @@ export function Shell({session,version,children}:{session:Session;version:string
         </details>
       </div>
     </header>
-    <main className="bl-container bl-main" id="bl-main" tabIndex={-1}>
+    <main className="bl-container bl-main" id="bl-main" ref={main} tabIndex={-1}>
       <h1>{routeTitle(route)}</h1>
       {children}
     </main>

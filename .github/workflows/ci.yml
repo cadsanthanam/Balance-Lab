@@ -144,12 +144,14 @@ jobs:
           assert wave6a <= {x['path'] for x in manifest if int(x['wave'])==6}
           wave7a={'src/experiments/assemble.ts','src/workers/protocol.ts','tests/integration/worker.test.ts','src/workers/engine.worker.ts','src/app/workerClient.ts','src/app/session.ts','src/app/replay.ts','src/app/viewQueries.ts','tests/unit/session.test.ts'}
           assert wave7a <= {x['path'] for x in manifest if int(x['wave'])==7}
-          expected={x['path'] for x in manifest if int(x['wave'])<=4} | wave5a | wave6a | wave7a
+          wave8a={'index.html','src/styles/tokens.css','src/styles/app.css','src/ui/Shell.tsx','src/ui/Status.tsx','src/content/lessons.ts','src/ui/ConfigFields.tsx'}
+          assert wave8a <= {x['path'] for x in manifest if int(x['wave'])==8}
+          expected={x['path'] for x in manifest if int(x['wave'])<=4} | wave5a | wave6a | wave7a | wave8a
           actual=set(subprocess.check_output(['git','ls-files','-z']).decode().strip('\x00').split('\x00'))
           missing=expected-actual
           assert not actual-expected, sorted(actual-expected)
           assert not missing,sorted(missing)
-          pathlib.Path('evidence/wave4/scope.json').write_text(json.dumps({'candidateOnly':True,'scope':'Wave 4 + Wave 5 + explicit Wave 6A–6E and Wave 7A–7C paths','gates':'OPEN','missing':sorted(missing),'tracked':len(actual)}))
+          pathlib.Path('evidence/wave4/scope.json').write_text(json.dumps({'candidateOnly':True,'scope':'Wave 4 + Wave 5 + explicit Wave 6A–6E and Wave 7A–7C and Wave 8A paths','gates':'OPEN','missing':sorted(missing),'tracked':len(actual)}))
           PY
       - name: Locked JavaScript installation
         id: jsinstall

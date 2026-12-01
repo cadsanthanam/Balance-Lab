@@ -1,5 +1,5 @@
 /** Controlled raw text fields; only the session owner parses and commits values. */
-import type {FormEvent} from 'react';
+import type {FormEvent,ReactNode} from 'react';
 import type {Session,Event} from '../app/session.js';
 import {readiness} from '../app/session.js';
 import {LESSONS,lessonFor} from '../content/lessons.js';
@@ -23,7 +23,7 @@ export function Field({session,dispatch,path,label,unit,range,help}:{session:Ses
     {field.error&&<p id={id+'-error'} className="bl-error">{field.error}</p>}
   </div>;
 }
-export function ConfigFields({session,dispatch,now,children}:{session:Session;dispatch:Dispatch;now:()=>number;children?:import('react').ReactNode}){
+export function ConfigFields({session,dispatch,now,children}:{session:Session;dispatch:Dispatch;now:()=>number;children?:ReactNode}){
   const d=session.draft,lesson=lessonFor(d.origin),issue=readiness(session);
   const locked=!!session.pendingRun||!!session.confirmation||!!session.active&&session.active.kind!=='PREVIEW'||!!session.pending?.evidence||session.download.bytes!==null;
   const blocked=issue!==null||locked;

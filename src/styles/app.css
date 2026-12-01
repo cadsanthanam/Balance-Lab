@@ -6,7 +6,7 @@ h1, h2, h3, p, ul, ol, dl { margin-block: 0; }
 h1 { font-size: 1.625rem; line-height: 1.25; font-weight: 650; }
 h2 { font-size: 1.25rem; line-height: 1.35; font-weight: 650; }
 h3 { font-size: 1.125rem; line-height: 1.4; font-weight: 650; }
-p, li, dd, dt, label, summary { overflow-wrap: anywhere; }
+p, li, dd, dt, label, summary, code { overflow-wrap: anywhere; }
 ul, ol { padding-inline-start: 1.5rem; }
 a { color: var(--bl-accent); text-underline-offset: .18em; }
 button, input, select, textarea { font: inherit; color: inherit; max-width: 100%; }
