@@ -60,5 +60,5 @@ export function App({controller,version}:{controller:SessionController;version:s
   id=requestAnimationFrame(frame);return ()=>{stopped=true;cancelAnimationFrame(id);};
  },[s.replay.status,s.replay.identity,controller,dispatch]);
  const View=views[s.presentation.route];
- return <Shell session={s} version={version}><p className="bl-notice" data-tone="warning">Private engineering candidate — scientific qualification and release acceptance remain incomplete.</p><View session={s} dispatch={dispatch} now={now}/><Confirm session={s} dispatch={dispatch}/></Shell>;
+ return <Shell session={s} version={version} onCancel={()=>dispatch({type:'CANCEL'})}><View session={s} dispatch={dispatch} now={now}/><Confirm session={s} dispatch={dispatch}/></Shell>;
 }

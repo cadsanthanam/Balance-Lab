@@ -13,6 +13,6 @@ export function Analysis(props:ViewProps){
  return <div className="bl-stack"><SessionStatus session={s}/><ResultHeading session={s}/><EvidenceActions {...props}/>
  {r&&<><OutcomeMatrix result={r}/><ReplayControls {...props}/><Plots session={s} dispatch={dispatch}/>
  <section className="bl-panel bl-stack"><h2>Selected lane details</h2><div className="bl-field"><label htmlFor="bl-analysis-lane">Lane</label><select id="bl-analysis-lane" value={s.presentation.lane} onChange={e=>dispatch({type:'SELECT_LANE',lane:e.currentTarget.value as LaneId})}>{r.config.lanes.map(x=><option key={x.laneId}>{x.laneId}</option>)}</select></div><PolePlot report={l?.stability??null} gain={l?.preflight.resolvedGain??null} actualMass={r.config.plant.mpKg} actualHeight={r.config.plant.hM} tsUs={r.config.tsUs}/></section>
- <MetricTable {...props}/><DataTable key={'state-'+s.committed!.identity+'-'+s.presentation.lane} session={s} dispatch={dispatch} kind="STATE"/><DataTable key={'command-'+s.committed!.identity+'-'+s.presentation.lane} session={s} dispatch={dispatch} kind="COMMAND"/></>}
+ <MetricTable {...props}/><details className="bl-panel"><summary>Accepted state data</summary><DataTable key={'state-'+s.committed!.identity+'-'+s.presentation.lane} session={s} dispatch={dispatch} kind="STATE"/></details><details className="bl-panel"><summary>Executed command intervals</summary><DataTable key={'command-'+s.committed!.identity+'-'+s.presentation.lane} session={s} dispatch={dispatch} kind="COMMAND"/></details></>}
  </div>;
 }

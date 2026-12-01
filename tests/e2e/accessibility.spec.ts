@@ -17,9 +17,9 @@ test('keyboard navigation, semantic labels and default dialog cancel',async({pag
  await info.attach('axe-experiment',{body:JSON.stringify(a,null,2),contentType:'application/json'});
  expect(a.violations).toEqual([]);
 });
-for(const width of [320,360,390,768,1024,1440,1920]){
+for(const width of [320,360,390,768,1024,1199,1200,1440,1920]){
  test('viewport '+width+' reflow and navigation',async({page},info)=>{
-  await page.setViewportSize({width,height:900});await page.goto('/');
+  await page.setViewportSize({width,height:width===320?568:width===360?640:width===390?844:900});await page.goto('/');
   for(const route of ['#experiment','#controller','#analysis','#theory']){
    await page.locator('nav a[href="'+route+'"]').click();await expect(page.locator('nav a[href="'+route+'"]')).toHaveAttribute('aria-current','page');
    expect(await page.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth)).toBe(true);

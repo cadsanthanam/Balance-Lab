@@ -10,7 +10,7 @@ test('actual browser: default, routes, invalid exact entry and confirmation',asy
  await page.goto('/#unknown');await expect(page).toHaveURL(/#experiment$/);
  await expect(page.getByRole('heading',{name:'Experiment',exact:true})).toBeVisible();
  await expect(page.getByRole('button',{name:'Run experiment'})).toHaveAttribute('aria-disabled','true');
- await expect(page.getByText('Static initial configuration — no simulation')).toBeVisible();
+ await expect(page.getByText('Static initial configuration — no simulation',{exact:true}).first()).toBeVisible();
  await page.getByLabel('Payload mass (kg)',{exact:true}).fill('1e');
  await page.getByRole('button',{name:'Run experiment'}).focus();await page.keyboard.press('Enter');
  await expect(page.getByLabel('Payload mass (kg)',{exact:true})).toBeFocused();
@@ -54,4 +54,16 @@ test('actual worker run, replay, original evidence export and import review',asy
  await expect(page.getByText(/Imported evidence — integrity and schema checked/)).toBeVisible();
  await page.screenshot({path:info.outputPath('imported-analysis.png'),fullPage:true});
  expect(external).toEqual([]);expect(errors).toEqual([]);
+});
+
+test('Wave 8F: explicit classical continuation preserves exact draft and route focus',async({page},info)=>{
+ await page.goto('/');await expect(page.locator('.bl-lanes figure')).toHaveCount(4);
+ const mass=page.getByLabel('Payload mass (kg)',{exact:true});await mass.fill('.553');
+ await expect(page.getByText('Slider approximates exact entry').first()).toBeVisible();
+ await expect(mass).toHaveValue('.553');
+ await page.getByRole('button',{name:'Continue with classical controllers (confirm)'}).click();
+ await page.getByRole('dialog').getByRole('button',{name:'Replace draft'}).click();
+ await expect(mass).toHaveValue('.553');await expect(page.locator('.bl-lanes figure')).toHaveCount(3);
+ await expect(page.getByRole('button',{name:'Run experiment'})).toHaveAttribute('aria-disabled','false');
+ for(const route of ['#controller','#theory','#analysis','#experiment']){await page.locator('nav a[href="'+route+'"]').click();await expect(page.locator('h1')).toBeFocused();await page.screenshot({path:info.outputPath('wave8f-'+route.slice(1)+'.png'),fullPage:true});}
 });

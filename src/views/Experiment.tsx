@@ -17,7 +17,7 @@ export function Experiment(props:ViewProps){
  const {session:s,dispatch}=props,r=s.committed?.result;
  return <Workspace configuration={<ConfigFields {...props}><LaneSettings {...props}/></ConfigFields>}>
  <SessionStatus session={s}/>
- {!r?<section className="bl-panel bl-stack"><h2>Initial configuration — not a trajectory</h2>{s.draft.canonical?<><SettingsStrip config={s.draft.canonical}/><DraftPendulum config={s.draft.canonical}/></>:<p>Invalid configuration. Correct the draft to display its initial pose.</p>}</section>:<><Apparatus key={s.committed!.identity} {...props}/><ReplayControls {...props}/></>}
+ {!r?<section className="bl-panel bl-stack"><h2>Initial configuration — not a trajectory</h2>{s.draft.canonical?<><SettingsStrip config={s.draft.canonical}/><div className="bl-lanes" data-count={s.draft.canonical.lanes.length}>{s.draft.canonical.lanes.map(l=><DraftPendulum key={l.laneId} config={s.draft.canonical!} laneId={l.laneId}/>)}</div></>:<p>Invalid configuration. Correct the draft to display its initial pose.</p>}</section>:<><Apparatus key={s.committed!.identity} {...props}/><ReplayControls {...props}/></>}
  <Results {...props} compact/>
  {r&&<><Plots session={s} dispatch={dispatch}/><a href="#analysis">Inspect analysis</a></>}
  <EvidenceActions {...props}/>
@@ -34,7 +34,7 @@ export function Apparatus({session:s,dispatch}:ViewProps){
  },[r,cursor,s.replay.status,dispatch]);
  if(!r)return null;
  return <section className="bl-panel bl-stack"><h2>Accepted trajectory · {r.config.experimentId}</h2><div className="bl-field"><label htmlFor="bl-apparatus-lane">Selected lane</label><select id="bl-apparatus-lane" value={id} onChange={e=>{setAnnouncement('');dispatch({type:'SELECT_LANE',lane:e.currentTarget.value as LaneId});}}>{r.config.lanes.map(l=><option key={l.laneId}>{l.laneId}</option>)}</select></div>
- <div className="bl-lanes">{r.lanes.map(l=><Pendulum key={l.laneId} result={r} laneId={l.laneId} cursorS={cursor}/>)}</div>
+ <div className="bl-lanes" data-count={r.lanes.length}>{r.lanes.map(l=><Pendulum key={l.laneId} result={r} laneId={l.laneId} cursorS={cursor}/>)}</div>
  <button type="button" onClick={()=>{const q=snapshotDescription(r,id,cursor);setAnnouncement(q.ok?q.value:q.detail);if(!q.ok&&r.lanes.find(l=>l.laneId===id)?.trace)dispatch({type:'REPLAY',event:{type:'QUERY_ERROR',detail:q.detail}});}}>Read current values</button><p aria-live="polite" aria-atomic="true">{announcement}</p>
  </section>;
 }

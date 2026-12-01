@@ -4,7 +4,7 @@ import type {LaneConfig,GainSpec,ComparisonFactor,PublicGainSourceId,AntiWindup}
 import {PUBLIC_GAIN_SOURCE_IDS,ANTI_WINDUP_MODES} from '../core/contracts.js';
 import {SOURCE_LABELS,AW_LABELS} from '../content/lessons.js';
 import {Field} from './ConfigFields.js';
-import {displayNumber,localLabel} from './Status.js';
+import {localLabel} from './Status.js';
 type Props={session:Session;dispatch:(e:Event)=>void};
 const laneIds=['lane-1','lane-2','lane-3','lane-4'] as const;
 const factors:Record<ComparisonFactor,string>={GAIN_SOURCE:'Gain source',MANUAL_GAINS:'Manual gains',ANTI_WINDUP:'Anti-windup'};
@@ -69,7 +69,7 @@ export function LaneSettings({session:s,dispatch}:Props){
      <Field session={s} dispatch={dispatch} path={p+'/designHM'} label="Design payload position" unit="m" range="0.30 to 0.60" help="Design plant, distinct from the actual plant."/>
     </>}
     <div className="bl-stack"><h3>Draft preview</h3>
-     {report?.resolvedGain?<><dl className="bl-pair">{gainFields.map(([k,label,unit])=><div key={k}><dt>{label} ({unit})</dt><dd>{displayNumber(report.resolvedGain!.gains[k])}</dd></div>)}</dl><p>Continuous: {localLabel(report.stability?.continuous.status)}. Discrete: {localLabel(report.stability?.discrete.status)}.</p><details><summary>Exact gains (SI)</summary>{gainFields.map(([k,label,unit])=><p key={k}>{label}: {String(report.resolvedGain!.gains[k])} {unit}</p>)}</details></>:<p>{report?.detail??(s.draft.canonical?'Preview pending or unavailable.':'Correct the draft to obtain a preview.')}</p>}
+     {report?.resolvedGain?<><dl className="bl-pair">{gainFields.map(([k,label,unit])=><div key={k}><dt>{label} ({unit})</dt><dd>{Number(report.resolvedGain!.gains[k].toPrecision(6)).toString()}</dd></div>)}</dl><p>Continuous: {localLabel(report.stability?.continuous.status)}. Discrete: {localLabel(report.stability?.discrete.status)}.</p><details><summary>Exact gains (SI)</summary>{gainFields.map(([k,label,unit])=><p key={k}>{label}: {String(report.resolvedGain!.gains[k])} {unit}</p>)}</details></>:<p>{report?.detail??(s.draft.canonical?'Preview pending or unavailable.':'Correct the draft to obtain a preview.')}</p>}
     </div>
     {f==='GAIN_SOURCE'&&g.sourceId!=='BL.GAIN.MANUAL.1'&&report?.resolvedGain&&!ls.some(x=>x.gainSpec.sourceId==='BL.GAIN.MANUAL.1')&&<button type="button" onClick={()=>dispatch({type:'COPY_GAINS',lane:l.laneId,from:l.laneId,context:'PREVIEW'})}>Copy exact preview gains to manual (confirm)</button>}
     <div className="bl-actions"><button type="button" disabled={i===0} onClick={()=>dispatch({type:'MOVE_LANE',from:i,to:i-1})}>Move lane {i+1} up</button><button type="button" disabled={i===ls.length-1} onClick={()=>dispatch({type:'MOVE_LANE',from:i,to:i+1})}>Move lane {i+1} down</button><button type="button" disabled={ls.length===1} onClick={()=>submit(ls.length===2?'GAIN_SOURCE':f,ls.filter((_,j)=>j!==i))}>Remove lane {i+1} (confirm)</button></div>
