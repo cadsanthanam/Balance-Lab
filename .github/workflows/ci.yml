@@ -395,6 +395,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p evidence/wave8-browser
+          git rev-parse HEAD > evidence/wave8-browser/commit.txt
           python - <<'PY'
           import hashlib,json,pathlib,subprocess,csv,os
           def h(b): return hashlib.sha256(b).hexdigest()
@@ -498,6 +499,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p evidence/wave8-browser
+          git rev-parse HEAD > evidence/wave8-browser/commit.txt
           python - <<'PY'
           import hashlib,json,pathlib,subprocess,csv,os
           def h(b): return hashlib.sha256(b).hexdigest()

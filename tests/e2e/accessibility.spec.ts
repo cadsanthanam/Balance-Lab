@@ -11,7 +11,9 @@ test('keyboard navigation, semantic labels and default dialog cancel',async({pag
  await expect(page.getByRole('dialog').getByRole('button',{name:'Cancel',exact:true})).toBeFocused();
  await page.keyboard.press('Enter');await expect(page.getByRole('dialog')).not.toBeVisible();
  await expect(page.getByLabel('Payload mass (kg)',{exact:true})).toHaveValue('bad');
- const a=await new AxeBuilder({page}).withTags(['wcag2a','wcag2aa','wcag21a','wcag21aa','wcag22aa']).analyze();
+ // The frozen axe dependency resolves a newer transitive Playwright declaration.
+ // Bridge only the constructor type; actual compatibility is exercised in browser CI.
+ const a=await new AxeBuilder({page:page as unknown as ConstructorParameters<typeof AxeBuilder>[0]['page']}).withTags(['wcag2a','wcag2aa','wcag21a','wcag21aa','wcag22aa']).analyze();
  await info.attach('axe-experiment',{body:JSON.stringify(a,null,2),contentType:'application/json'});
  expect(a.violations).toEqual([]);
 });
