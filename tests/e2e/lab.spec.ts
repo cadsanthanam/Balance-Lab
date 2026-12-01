@@ -12,7 +12,7 @@ test('actual browser: default, routes, invalid exact entry and confirmation',asy
  await expect(page.getByRole('button',{name:'Run experiment'})).toHaveAttribute('aria-disabled','true');
  await expect(page.getByText('Static initial configuration — no simulation')).toBeVisible();
  await page.getByLabel('Payload mass (kg)',{exact:true}).fill('1e');
- await page.getByRole('button',{name:'Run experiment'}).press('Enter');
+ await page.getByRole('button',{name:'Run experiment'}).focus();await page.keyboard.press('Enter');
  await expect(page.getByLabel('Payload mass (kg)',{exact:true})).toBeFocused();
  await expect(page.getByLabel('Payload mass (kg)',{exact:true})).toHaveValue('1e');
  await page.getByLabel('Experiment',{exact:true}).selectOption('EXP-07');

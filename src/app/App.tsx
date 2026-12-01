@@ -10,9 +10,9 @@ import {Analysis} from '../views/Analysis.js';
 import {Theory} from '../views/Theory.js';
 
 export class AppErrorBoundary extends Component<{children:ReactNode},{failed:boolean}>{
- state={failed:false};
+ override state={failed:false};
  static getDerivedStateFromError(){return {failed:true};}
- render(){return this.state.failed?<main className="bl-container bl-main"><h1>Balance Lab — application issue</h1><p role="alert">The application could not render the current view. No new scientific result has been established by this error.</p><a href="#experiment" onClick={()=>this.setState({failed:false})}>Return to experiment</a><button type="button" onClick={()=>location.reload()}>Reload application</button><p>Reload discards unsaved local evidence.</p></main>:this.props.children;}
+ override render(){return this.state.failed?<main className="bl-container bl-main"><h1>Balance Lab — application issue</h1><p role="alert">The application could not render the current view. No new scientific result has been established by this error.</p><a href="#experiment" onClick={()=>this.setState({failed:false})}>Return to experiment</a><button type="button" onClick={()=>location.reload()}>Reload application</button><p>Reload discards unsaved local evidence.</p></main>:this.props.children;}
 }
 function Confirm({session,dispatch}:{session:Session;dispatch:(e:Event)=>void}){
  const dialog=useRef<HTMLDialogElement>(null),cancel=useRef<HTMLButtonElement>(null),invoker=useRef<HTMLElement|null>(null);

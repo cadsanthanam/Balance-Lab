@@ -5,7 +5,7 @@ test('keyboard navigation, semantic labels and default dialog cancel',async({pag
  await page.keyboard.press('Tab');await expect(page.getByRole('link',{name:'Skip to main content'})).toBeFocused();
  await page.keyboard.press('Enter');await expect(page.locator('main')).toBeFocused();
  await page.getByLabel('Payload mass (kg)',{exact:true}).fill('bad');
- await page.getByRole('button',{name:'Run experiment'}).press('Enter');
+ await page.getByRole('button',{name:'Run experiment'}).focus();await page.keyboard.press('Enter');
  await expect(page.getByLabel('Payload mass (kg)',{exact:true})).toBeFocused();
  await page.getByLabel('Experiment',{exact:true}).selectOption('EXP-01');
  await expect(page.getByRole('dialog').getByRole('button',{name:'Cancel',exact:true})).toBeFocused();

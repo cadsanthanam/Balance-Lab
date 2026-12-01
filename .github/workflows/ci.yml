@@ -395,6 +395,34 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p evidence/wave8-browser
+          python - <<'PY'
+          import hashlib,json,pathlib,subprocess,csv,os
+          def h(b): return hashlib.sha256(b).hexdigest()
+          def raw(p): return pathlib.Path(p).read_bytes()
+          def canonical(v): return json.dumps(v,sort_keys=True,separators=(',',':'),ensure_ascii=False).encode()
+          paths=sorted(x for x in subprocess.check_output(['git','ls-files','-z']).decode().split('\x00') if x)
+          manifest=list(csv.DictReader(pathlib.Path('docs/BL_FILE_BUILD_MANIFEST.csv').open()))
+          assert set(paths)<={r['path'] for r in manifest}
+          baseline=raw('docs/ADOPTED_BASELINE.json')
+          record=json.loads(baseline)
+          for item in record['owners']+record['planning']:
+              assert h(raw(item['path']))==item['sha256']
+          fixed=raw('models/fixed-minimax.json')
+          fixedDigest=h(fixed)
+          assert fixedDigest=='57ffd40c9a9224906d96a698e9e3fa2e57d30330f2dce411c891444bbc0d3a05'
+          excluded={'docs/ADOPTED_BASELINE.json','docs/BL_FILE_BUILD_MANIFEST.csv','docs/BL_MASTER_BUILD_CHECKLIST.md'}
+          source=[{'path':p,'sha256':h(raw(p))} for p in paths if p not in excluded]
+          sourceTreeDigest=h(canonical(source))
+          baselineManifestSha256=h(baseline)
+          artifactManifestSha256=h(canonical({'domain':'BL.PRIVATE.CLASSICAL_CANDIDATE.1','fixedDigest':fixedDigest,'learned':None}))
+          dependencyLockDigest=h(canonical({'npm':h(raw('package-lock.json')),'python':h(raw('research/requirements.lock.txt')),'toolchain':record['toolchain']}))
+          identity={'domain':'BL.WAVE8.CANDIDATE.1','baselineManifestSha256':baselineManifestSha256,'sourceTreeDigest':sourceTreeDigest,'dependencyLockDigest':dependencyLockDigest,'artifactManifestSha256':artifactManifestSha256}
+          engineBuildId=h(canonical(identity))
+          binding={'engineBuildId':engineBuildId,'artifactManifestSha256':artifactManifestSha256,'baselineManifestSha256':baselineManifestSha256,'fixedArtifactText':fixed.decode()}
+          with open(os.environ['GITHUB_ENV'],'a') as out: out.write('BL_CANDIDATE_BINDING='+json.dumps(binding,separators=(',',':'))+'\n')
+          pathlib.Path('evidence/wave8-browser/identity.json').write_text(json.dumps({**identity,'engineBuildId':engineBuildId,'fixedDigest':fixedDigest,'learned':None,'source':source,'releaseAuthorized':False},indent=2))
+          PY
+          export BL_CANDIDATE_BINDING="$(sed -n 's/^BL_CANDIDATE_BINDING=//p' "$GITHUB_ENV" | tail -1)"
           ./node_modules/.bin/vite build --mode wave8-candidate 2>&1 | tee evidence/wave8-browser/build.txt
           find dist -type f -print0 | sort -z | xargs -0 sha256sum > evidence/wave8-browser/dist.sha256
           git rev-parse HEAD > evidence/wave8-browser/commit.txt
