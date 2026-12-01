@@ -164,3 +164,16 @@ button.bl-primary:disabled { background:var(--bl-surface); color:var(--bl-muted)
  .bl-run-actions>button { flex:1 1 0; padding-inline:6px; font-size:.875rem; }
  .bl-field>label { line-height:1.3; }
 }
+
+/* BL06 R001/R002: compact in-flow help and a full-width mobile run action. */
+.bl-brand-title { display:flex; align-items:center; flex-wrap:wrap; gap:4px 12px; }
+.bl-brand-title .bl-header-help { display:inline-flex; align-items:center; min-width:24px; min-height:24px; line-height:1.5; }
+@media(max-width:767px) {
+ .bl-brand { display:grid; gap:0; }
+ .bl-brand-title { justify-content:space-between; }
+ .bl-brand .bl-small { line-height:1.5; }
+ .bl-status { line-height:1.5; }
+ .bl-disclosure { line-height:1.5; }
+ .bl-draft-summary { line-height:1.5; }
+ .bl-run-actions>button { flex:1 1 100%; font-size:1rem; min-width:44px; min-height:44px; }
+}

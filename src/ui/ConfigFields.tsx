@@ -52,7 +52,6 @@ export function ConfigFields({session,dispatch,now,children}:{session:Session;di
     <dl className="bl-draft-summary bl-small" aria-label="Draft settings summary">{FIELDS.map((f,i)=>{const v=d.fields[f.path];return <div key={f.path}><dt>{['Mass','Position','Tilt','Pulse','Torque cap'][i]}</dt><dd>{v?.error?'Invalid':(v?.raw??'Unavailable')+' '+f.unit}</dd></div>;})}</dl>
     <div className="bl-actions bl-run-actions">
       <button type="submit" className="bl-primary" disabled={locked} aria-disabled={blocked} aria-describedby={issue?'bl-config-error':locked?'bl-config-lock':undefined}>Run experiment</button>
-      <button type="button" onClick={()=>dispatch({type:'PRESET',id:d.origin})}>Reset draft</button>
     </div>
     {issue&&<div id="bl-config-error" tabIndex={-1} className="bl-error"><p>{issue.detail}</p>{d.issues.length>0&&<ul>{d.issues.map((v,i)=><li key={i}>{v.field?<a href={'#field'+v.field.replaceAll('/','-')} onClick={e=>{e.preventDefault();const target=Array.from(e.currentTarget.closest('form')?.elements??[]).find(el=>el.getAttribute('name')===v.field);if(target instanceof HTMLElement){for(let n=target.parentElement;n;n=n.parentElement)if(n instanceof HTMLDetailsElement)n.open=true;target.focus();}}}>{FIELDS.find(f=>f.path===v.field)?.label??v.field}: {v.detail}</a>:v.detail}</li>)}</ul>}</div>}
     {locked&&<p id="bl-config-lock" className="bl-help">Finish the active operation or explicitly resolve pending evidence before running again.</p>}
@@ -70,6 +69,6 @@ export function ConfigFields({session,dispatch,now,children}:{session:Session;di
         {[250,500,1000].map(t=><option key={t} value={t}>{t/1000}</option>)}
       </select><p className="bl-help">Independent of controller sample period.</p></div>
     {children}
-
+    <div className="bl-actions"><button type="button" onClick={()=>dispatch({type:'PRESET',id:d.origin})}>Reset draft</button></div>
   </form>;
 }

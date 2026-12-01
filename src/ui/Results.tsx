@@ -1,7 +1,6 @@
 /** BL06 §17: outcome axes precede exact metrics. No computed ranking. */
 import {useState,memo} from 'react';
 import type {RenderSession as Session,Event} from '../app/session.js';
-import {settingsDiffer} from '../app/session.js';
 import type {MetricValue,MetricId,LaneId,WindowId,ExperimentConfig} from '../core/contracts.js';
 import type {RenderResult as ExperimentResult} from '../app/viewQueries.js';
 import {METRIC_REGISTRY} from '../core/contracts.js';
@@ -23,7 +22,6 @@ export function ResultHeading({session:s}:{session:Session}){
  const e=s.committed;if(!e)return <section className="bl-panel bl-stack"><h2>No committed result</h2><p>Run an admissible experiment or import compatible evidence. No trajectory or metrics are available.</p><a href="#experiment">Configure experiment</a></section>;
  const r=evidenceMetadata(e.result),c=r.config;
  return <section className="bl-panel bl-stack"><h2>{e.diagnostic?'Opened diagnostic — ':''}{c.experimentId} · {lessonFor(c.experimentId).title}</h2>
- {settingsDiffer(s)&&<p className="bl-notice" data-tone="warning">Showing previous experiment. Edited settings have not been executed.</p>}
  {e.imported&&<p className="bl-notice">Imported evidence — integrity and schema checked; not proof of authorship or hardware performance.</p>}
  <p>Comparison: {{COMPLETE:'Complete',INCOMPLETE:'Incomplete',REJECTED:'Rejected'}[r.comparisonStatus]} · metric analysis: {{COMPLETE:'Complete',INCOMPLETE:'Incomplete',NOT_RUN:'Not run',NOT_APPLICABLE:'Not applicable'}[r.analysisStatus]}.</p><p>Result identity: <code>{e.identity}</code></p><SettingsStrip config={c}/>
  <details><summary>Exact settings and provenance</summary><dl className="bl-pair"><dt>Model</dt><dd>{c.plant.modelId} · {c.plant.modelVersion}</dd><dt>Engine</dt><dd><code>{r.engineBuildId}</code></dd><dt>Artifact manifest</dt><dd><code>{r.resolvedExperiment?.artifactManifestSha256??'Unavailable'}</code></dd><dt>Request hash</dt><dd><code>{r.requestHash}</code></dd><dt>Reproduction hash</dt><dd><code>{r.reproductionHash??'Unavailable'}</code></dd><dt>Runtime</dt><dd>{c.runtimeId} · {c.runtimeVersion}</dd><dt>Metrics</dt><dd>{c.metricsId} · {c.metricsVersion}</dd></dl>

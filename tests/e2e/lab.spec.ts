@@ -41,7 +41,7 @@ test('actual worker run, replay, original evidence export and import review',asy
  await page.getByRole('button',{name:'Read current values'}).click();await expect(page.getByText(/No current command or disturbance/)).toBeVisible();
  await page.screenshot({path:info.outputPath('accepted-experiment.png'),fullPage:true});
  await page.getByLabel('Payload mass (kg)',{exact:true}).fill('.321');
- await expect(page.getByText('Showing previous experiment. Edited settings have not been executed.')).toBeVisible();
+ await expect(page.getByText('Showing previous committed settings. Edited settings have not been executed.')).toBeVisible();
  await page.getByRole('link',{name:'Analysis',exact:true}).click();
  await expect(page.getByRole('heading',{name:'Detailed scientific metrics'})).toBeVisible();
  await page.getByRole('button',{name:'Export evidence ZIP',exact:true}).click();

@@ -23,12 +23,12 @@ export function Shell({session,version,children,onCancel}:{session:Session;versi
     <a className="bl-skip" href="#bl-main" onClick={e=>{e.preventDefault();main.current?.focus();}}>Skip to main content</a>
     <header className="bl-header">
       <div className="bl-container bl-header-inner">
-        <div className="bl-brand"><strong>Balance Lab</strong><span className="bl-small">Phase 1 · FDP edition · {version}</span></div>
-        <div className="bl-status"><span className="bl-candidate">Private candidate · not qualified</span> <span>{labels[status]??'Check session'}</span>{settingsDiffer(session)?' · Draft changed':''}{(session.active&&session.active.kind!=='PREVIEW'||session.pendingRun)&&<button type="button" disabled={!!session.active?.cancelled&&!session.pendingRun} onClick={onCancel}>Cancel operation</button>}</div>
+        <div className="bl-brand"><div className="bl-brand-title"><strong>Balance Lab</strong><a className="bl-header-help" href="#theory" aria-label="Help and model limitations">Help</a></div><span className="bl-small">Phase 1 · FDP edition · {version}</span></div>
+        <div className="bl-status"><span className="bl-candidate">Private · unqualified</span> <span>{labels[status]??'Check session'}</span>{settingsDiffer(session)?' · Draft changed':''}{(session.active&&session.active.kind!=='PREVIEW'||session.pendingRun)&&<button type="button" disabled={!!session.active?.cancelled&&!session.pendingRun} onClick={onCancel}>Cancel operation</button>}</div>
         <nav className="bl-nav" aria-label="Main navigation">
           {ROUTES.map(([id,label])=><a key={id} href={id} aria-current={route===id?'page':undefined}>{label}</a>)}
         </nav>
-        <p className="bl-disclosure">Numerical simulation · fixed-pivot pendulum · ideal sensing and torque-limited actuation. <a className="bl-header-help" href="#theory">Help and model limitations</a></p>
+        <p className="bl-disclosure">Numerical simulation · fixed-pivot pendulum · ideal sensing and torque-limited actuation</p>
       </div>
     </header>
     <main className="bl-container bl-main" id="bl-main" ref={main} tabIndex={-1}>
