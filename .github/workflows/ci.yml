@@ -152,12 +152,14 @@ jobs:
           assert wave8c <= {x['path'] for x in manifest if int(x['wave'])==8}
           wave8d={'src/main.tsx','src/app/App.tsx','playwright.config.ts','tests/e2e/lab.spec.ts','tests/e2e/accessibility.spec.ts'}
           assert wave8a | wave8b | wave8c | wave8d == {x['path'] for x in manifest if int(x['wave'])==8}
-          expected={x['path'] for x in manifest if int(x['wave'])<=4} | wave5a | wave6a | wave7a | wave8a | wave8b | wave8c | wave8d
+          wave9a={'scripts/buildOffline.mjs','tests/e2e/offline.spec.ts'}
+          assert wave9a <= {x['path'] for x in manifest if int(x['wave'])==9}
+          expected={x['path'] for x in manifest if int(x['wave'])<=4} | wave5a | wave6a | wave7a | wave8a | wave8b | wave8c | wave8d | wave9a
           actual=set(subprocess.check_output(['git','ls-files','-z']).decode().strip('\x00').split('\x00'))
           missing=expected-actual
           assert not actual-expected, sorted(actual-expected)
           assert not missing,sorted(missing)
-          pathlib.Path('evidence/wave4/scope.json').write_text(json.dumps({'candidateOnly':True,'scope':'Wave 4 + Wave 5 + explicit Wave 6A–6E and Wave 7A–7C and Wave 8A–8D paths','gates':'OPEN','missing':sorted(missing),'tracked':len(actual)}))
+          pathlib.Path('evidence/wave4/scope.json').write_text(json.dumps({'candidateOnly':True,'scope':'Wave 4 + Wave 5 + explicit Wave 6A–6E and Wave 7A–7C and Wave 8A–8F-R3 and private Wave 9A paths','gates':'OPEN','missing':sorted(missing),'tracked':len(actual)}))
           PY
       - name: Locked JavaScript installation
         id: jsinstall
@@ -435,6 +437,12 @@ jobs:
           code=$?
           set -e
           test "$code" != 0
+      - name: Build and statically verify private offline candidate
+        if: always() && steps.browserbuild.outcome == 'success'
+        run: |
+          set -euo pipefail
+          mkdir -p evidence/wave9-offline
+          npm run build:offline -- --candidate 2>&1 | tee evidence/wave9-offline/build.txt
       - name: Install pinned Playwright engines and execute real browser tests
         if: always() && steps.browserbuild.outcome == 'success'
         run: |
@@ -449,6 +457,9 @@ jobs:
           path: |
             evidence/wave8-browser/
             playwright-report/
+            evidence/wave9-offline/balance-lab-offline.html
+            evidence/wave9-offline/packaging.json
+            evidence/wave9-offline/build.txt
           if-no-files-found: error
           retention-days: 30
       - name: Preserve candidate and actual evidence
@@ -539,6 +550,12 @@ jobs:
           code=$?
           set -e
           test "$code" != 0
+      - name: Independent offline packaging diagnostic
+        if: always() && steps.browserbuild.outcome == 'success'
+        run: |
+          set -euo pipefail
+          mkdir -p evidence/wave9-offline
+          npm run build:offline -- --candidate 2>&1 | tee evidence/wave9-offline/build.txt
       - name: Preserve actual candidate source and diagnostic build
         if: always()
         run: |
@@ -547,6 +564,7 @@ jobs:
           git archive --format=zip --output=evidence/wave8-browser/candidate.zip HEAD
           git rev-parse HEAD > evidence/wave8-browser/commit.txt
           if test -d dist; then cp -R dist evidence/wave8-browser/dist; fi
+          if test -f evidence/wave9-offline/packaging.json; then cp evidence/wave9-offline/{balance-lab-offline.html,packaging.json,build.txt} evidence/wave8-browser/; fi
           cd evidence/wave8-browser
           find . -type f ! -name evidence.sha256 -print0 | sort -z | xargs -0 sha256sum > evidence.sha256
       - name: Upload build diagnostic

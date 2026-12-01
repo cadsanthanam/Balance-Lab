@@ -11,7 +11,7 @@ const rootElement=document.getElementById('root');
 if(!rootElement)throw Error('Missing application mount');
 const root=createRoot(rootElement);
 function supported():boolean{
- return typeof Worker==='function'&&typeof Float64Array==='function'&&typeof Uint8Array==='function'&&typeof Blob==='function'&&typeof File==='function'&&typeof structuredClone==='function'&&typeof URL.createObjectURL==='function'&&'download' in document.createElement('a')&&typeof ResizeObserver==='function'&&typeof HTMLDialogElement!=='undefined'&&typeof HTMLDialogElement.prototype.showModal==='function'&&typeof matchMedia==='function'&&!!globalThis.crypto?.subtle;
+ return typeof Worker==='function'&&typeof Float64Array==='function'&&typeof Uint8Array==='function'&&typeof Blob==='function'&&typeof File==='function'&&typeof structuredClone==='function'&&typeof URL.createObjectURL==='function'&&'download' in document.createElement('a')&&typeof ResizeObserver==='function'&&typeof HTMLDialogElement!=='undefined'&&typeof HTMLDialogElement.prototype.showModal==='function'&&typeof matchMedia==='function';
 }
 function unavailable(detail:string){root.render(<main className="bl-container bl-main"><h1>Balance Lab</h1><p role="alert">{detail}</p><button type="button" onClick={()=>location.reload()}>Retry initialization</button></main>);}
 if(!supported())unavailable('This browser lacks required local simulation capabilities. Use a supported modern browser; no simulation fallback is available.');

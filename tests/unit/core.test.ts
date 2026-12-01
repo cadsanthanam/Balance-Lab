@@ -2,7 +2,7 @@ import { describe, expect, test } from 'vitest';
 import fc from 'fast-check';
 import { canonicalBytes } from '../../src/core/canonical.js';
 import { parseStrictJson, MODEL_JSON_LIMITS as L, type JsonLimits } from '../../src/core/strictJson.js';
-import { sha256, canonicalSha256, isSha256 } from '../../src/core/sha256.js';
+import { sha256, canonicalSha256, isSha256, createSha256Hasher } from '../../src/core/sha256.js';
 import { arrayOf, booleanValue, enumeration, exactObject, finiteNumber, finiteRange, literal, nullable, oneOf, refine, safeInteger, stringValue, tuple2, validate } from '../../src/core/validation.js';
 import { degreesToRadians, radiansToDegrees, ticksToSeconds, exactScheduledSecondsToTicks, normalizeZero, isScheduledTick } from '../../src/core/units.js';
 import { METRIC_REGISTRY, PUBLIC_GAIN_SOURCE_IDS } from '../../src/core/contracts.js';
@@ -71,6 +71,11 @@ describe('ARC-T10: canonicalization and independent known-answer digests',()=>{
     ['abc','ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'],
     ['π😀','069129000e689a2799cf733b7ebd22deb2bc0cedffbc3a66c7ad5e2a1ec354d9'],
   ])('raw SHA-256 %s',(s,h)=>{expect(sha256(encoder.encode(s))).toBe(h);expect(isSha256(h)).toBe(true);});
+  test('portable incremental hash agrees with independent known answer across chunk boundaries',()=>{
+    const h=createSha256Hasher();h.update(encoder.encode('a'));h.update(new Uint8Array());h.update(encoder.encode('bc'));
+    expect(h.digest()).toBe('ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
+    const bytes=Uint8Array.from({length:513},(_,i)=>i%251),stream=createSha256Hasher();for(let i=0;i<bytes.length;i+=63)stream.update(bytes.subarray(i,i+63));expect(stream.digest()).toBe(sha256(bytes));
+  });
   test('UTF-16 key order, integer-like keys, signed zero and subnormal',()=>{
     const value={'2':1,'10':-0,a:'π😀',z:5e-324,'𐀀':true,'\ue000':null};
     expect(canonical(value)).toBe('{"10":0,"2":1,"a":"π😀","z":5e-324,"𐀀":true,"\ue000":null}');

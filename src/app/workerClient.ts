@@ -1,7 +1,7 @@
 /** BL07 §11/§21: transport and evidence lease owner, no solver on rendering path. */
 import type {MetricValue,LaneResult,ExperimentResult,ComparisonView,RunBinding,Result,WorkerOutput,WorkerInput,Progress,ErrorCode,LaneId} from '../core/contracts.js';
 import {METRIC_REGISTRY} from '../core/contracts.js';
-import {canonicalSha256,isSha256} from '../core/sha256.js';
+import {canonicalSha256,isSha256,createSha256Hasher} from '../core/sha256.js';
 import {MODEL_JSON_LIMITS,EVIDENCE_JSON_LIMITS} from '../core/strictJson.js';
 import {validateTrace} from '../runtime/traceStore.js';
 import {decodeInput,correlateResponse,runHash,sourceIdentity,traceBuffers,evidenceOperationHash,importHash,ZIP_BYTE_LIMIT} from '../workers/protocol.js';
@@ -155,7 +155,7 @@ export class WorkerClient{
  async import(bytes:ArrayBuffer,events:ClientEvents={}):Promise<Result<WorkerOutput>>{
   if(this.disposed||this.busy)return fail('INVALID_CONFIGURATION','Worker client unavailable or busy');if(this.held.size>=2||this.archives.size>0)return fail('RESOURCE_LIMIT','No reserved evidence slot');
   if(!(bytes instanceof ArrayBuffer)||bytes.byteLength<22||bytes.byteLength>ZIP_BYTE_LIMIT)return fail('INVALID_EVIDENCE','Invalid ZIP byte bound');
-  this.hashing=true;this.hashCancelled=false;let byteSha256:string;try{byteSha256=await byteHash(bytes);}catch(e){return fail('ENGINE_FAULT',String(e));}finally{this.hashing=false;}
+  this.hashing=true;this.hashCancelled=false;let byteSha256:string;try{byteSha256=await byteHash(bytes,()=>this.disposed||this.hashCancelled);}catch(e){return this.disposed||this.hashCancelled?fail('CANCELLED','Import cancelled before transfer'):fail('ENGINE_FAULT',String(e));}finally{this.hashing=false;}
   if(this.disposed||this.hashCancelled)return fail('CANCELLED','Import cancelled before transfer');
   return this.launch('IMPORT',{bytes,byteSha256},take(importHash(byteSha256)),events,null,null,null,[],[bytes]);
  }
@@ -167,4 +167,12 @@ export class WorkerClient{
  cancel(){if(this.hashing){this.hashCancelled=true;return;}const p=this.active;if(!p||p.cancelled||p.receiving)return;p.cancelled=true;try{const e:WorkerInput={...p.id,type:'CANCEL',protocolVersion:'1.0.0',payload:{}};this.worker?.postMessage(e);globalThis.document?.addEventListener('visibilitychange',this.visibility);this.visibility();}catch(e){this.fault(p,String(e));}}
  dispose(){if(this.disposed)return;this.disposed=true;this.hashCancelled=true;const p=this.active;if(p)this.finish(p,fail('CANCELLED','Worker disposed'));this.drop();this.held.clear();this.archives.clear();}
 }
-async function byteHash(bytes:ArrayBuffer):Promise<string>{require(globalThis.crypto?.subtle,'Asynchronous byte hashing unavailable');const d=await globalThis.crypto.subtle.digest('SHA-256',bytes);return Array.from(new Uint8Array(d),b=>b.toString(16).padStart(2,'0')).join('');}
+async function byteHash(bytes:ArrayBuffer,cancelled:()=>boolean=()=>false):Promise<string>{
+ const subtle=globalThis.crypto?.subtle;
+ if(subtle){const d=await subtle.digest('SHA-256',bytes);return Array.from(new Uint8Array(d),b=>b.toString(16).padStart(2,'0')).join('');}
+ // file: environments need not expose SubtleCrypto. No full-buffer copy.
+ const h=createSha256Hasher(),view=new Uint8Array(bytes),chunk=256*1024;
+ for(let i=0;i<view.length;i+=chunk){if(cancelled())throw Error('Digest cancelled');h.update(view.subarray(i,Math.min(view.length,i+chunk)));await new Promise<void>(resolve=>setTimeout(resolve,0));}
+ if(cancelled())throw Error('Digest cancelled');
+ return h.digest();
+}

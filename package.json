@@ -31,10 +31,12 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "lint": "eslint src tests vite.config.ts vitest.config.ts eslint.config.mjs scripts/verifyManifest.mjs",
+    "lint": "eslint src tests vite.config.ts vitest.config.ts eslint.config.mjs scripts/verifyManifest.mjs scripts/buildOffline.mjs",
     "test": "vitest run --passWithNoTests=false",
     "verify": "node scripts/verifyManifest.mjs --stage 2",
     "build": "node scripts/verifyManifest.mjs --stage release && vite build",
-    "format": "prettier --write src tests scripts vite.config.ts vitest.config.ts"
+    "format": "prettier --write src tests scripts vite.config.ts vitest.config.ts",
+    "build:offline": "node scripts/buildOffline.mjs",
+    "test:offline": "playwright test --project offline-chromium"
   }
 }
