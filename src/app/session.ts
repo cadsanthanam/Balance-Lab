@@ -11,6 +11,7 @@ import type {ClientBinding,WorkerClient,ClientEvents} from './workerClient.js';
 import {parseDecimal,resetReplay,replayReduce} from './replay.js';
 import type {Replay,ReplayEvent} from './replay.js';
 import {FIT,zoom} from './viewQueries.js';
+import {extractGeneratedSummary} from '../evidence/package.js';
 import type {Extent} from './viewQueries.js';
 type RawField=Readonly<{raw:string;lastValidSI:number;error:string|null;edited:boolean;disabled?:boolean}>;
 type Fields=Readonly<Record<string,RawField>>;
@@ -83,11 +84,11 @@ type Active=Readonly<{token:number;kind:Operation;phase:'PREVIEW'|'PREFLIGHT'|'S
 type Evidence=Readonly<{result:ExperimentResult;identity:string;imported:boolean;diagnostic:boolean;downloaded:boolean;subset:ComparisonView|null}>;
 type Pending=Readonly<{kind:'DIAGNOSTIC'|'IMPORT'|'REJECTION'|'FAULT';evidence:Evidence|null;detail:string;reports:Preflight|null}>;
 type Presentation=Readonly<{route:Route;lane:LaneId;window:WindowId;visible:readonly LaneId[];extent:Extent;stateOffset:number;commandOffset:number;subset:ComparisonView|null;expanded:readonly string[]}>;
-type Download=Readonly<{status:'NONE'|'BUILDING'|'AVAILABLE'|'DELIVERED_TO_BROWSER'|'FAILED'|'CANCELLED';identity:string|null;bytes:ArrayBuffer|null;filename:string|null;sha256:string|null}>;
+type Download=Readonly<{format:'ZIP'|'CSV';status:'NONE'|'BUILDING'|'AVAILABLE'|'DELIVERED_TO_BROWSER'|'FAILED'|'CANCELLED';identity:string|null;bytes:ArrayBuffer|null;filename:string|null;sha256:string|null}>;
 type Confirmation=Readonly<{kind:'DRAFT'|'CLEAR'|'OPEN';draft:Draft|null;target:'COMMITTED'|'PENDING'|'ALL'|null}>;
 export type Session=Readonly<{build:ClientBinding;mlAvailable:boolean;draft:Draft;preview:Preview;active:Active|null;pendingRun:Capture|null;committed:Evidence|null;pending:Pending|null;presentation:Presentation;replay:Replay;download:Download;confirmation:Confirmation|null;sequence:number;notice:string|null;focusField:string|null}>;
 const noPreview=(revision:number,status:Preview['status']='NONE',detail:string|null=null):Preview=>({status,revision,requestHash:null,data:null,detail});
-const noDownload:Download=freeze({status:'NONE',identity:null,bytes:null,filename:null,sha256:null});
+const noDownload:Download=freeze({format:'ZIP',status:'NONE',identity:null,bytes:null,filename:null,sha256:null});
 const initialPresentation=(r:ExperimentResult|null,route:Route='#experiment',subset:ComparisonView|null=null):Presentation=>({route,lane:r?.lanes.find(l=>l.trace)?.laneId??r?.lanes[0]?.laneId??'lane-1',window:'F',visible:r?.lanes.map(l=>l.laneId)??[],extent:FIT,stateOffset:0,commandOffset:0,subset,expanded:[]});
 export function initSession(build:ClientBinding,mlAvailable=false):Session{
  const d=draftFrom(take(makePreset('EXP-02')));
@@ -109,7 +110,7 @@ export function headerStatus(s:Session):string{
  return s.committed?(s.committed.diagnostic?'INCOMPLETE':'RESULTS'):s.pending&&s.pending.kind!=='IMPORT'?'INCOMPLETE':'READY';
 }
 type Effect=
- |{type:'EXECUTE';active:Active;bytes:ArrayBuffer|null}
+ |{type:'EXECUTE';active:Active;bytes:ArrayBuffer|null;file:File|null}
  |{type:'CANCEL'}
  |{type:'RELEASE';value:ExperimentResult|ArrayBuffer};
 export type Event=
@@ -128,13 +129,15 @@ export type Event=
  |{type:'RUN'|'REPRODUCE';now:number}
  |{type:'CANCEL'}
  |{type:'IMPORT';bytes:ArrayBuffer;now:number}
- |{type:'EXPORT';target:'COMMITTED'|'PENDING'}
+ |{type:'IMPORT_FILE';file:File;now:number}
+ |{type:'EXPORT';target:'COMMITTED'|'PENDING';format?:'ZIP'|'CSV';includeSubset?:boolean}
  |{type:'SUBSET';ids:readonly LaneId[]}
  |{type:'RESTORE_FULL'}
  |{type:'OPEN_PENDING'}
  |{type:'DISCARD_PENDING'}
  |{type:'CLEAR';target:'COMMITTED'|'PENDING'|'ALL'}
  |{type:'DOWNLOAD_HANDOFF';identity:string;sha256:string}
+ |{type:'SUMMARY_READY';token:number;identity:string;bytes:ArrayBuffer;filename:string;sha256:string}
  |{type:'DISCARD_DOWNLOAD'}
  |{type:'PROGRESS';token:number;progress:Progress}
  |{type:'PREFLIGHT';token:number;data:Preflight}
@@ -160,9 +163,9 @@ export function reduceSession(s:Session,e:Event):Transition{
  const idle=()=>!n.active&&!n.pendingRun&&!n.confirmation;
  const blocked=()=>traceBearing(n.pending)||n.pending?.kind==='IMPORT'||n.download.bytes!==null;
  const pause=(now:number)=>update({replay:replayReduce(n.replay,{type:'PAUSE',now})});
- const launch=(kind:Operation,c:Capture|null=null,source:ExperimentResult|null=null,subset:ComparisonView|null=null,ids:readonly LaneId[]=[],bytes:ArrayBuffer|null=null)=>{
+ const launch=(kind:Operation,c:Capture|null=null,source:ExperimentResult|null=null,subset:ComparisonView|null=null,ids:readonly LaneId[]=[],bytes:ArrayBuffer|null=null,file:File|null=null)=>{
   const a:Active=freeze({token:n.sequence+1,kind,phase:kind==='START'?'PREFLIGHT':kind,capture:c,source,subset,ids:[...ids],progress:null,preflight:null,cancelled:false});
-  update({sequence:a.token,active:a,notice:null,focusField:null});effects.push({type:'EXECUTE',active:a,bytes});
+  update({sequence:a.token,active:a,notice:null,focusField:null});effects.push({type:'EXECUTE',active:a,bytes,file});
  };
  const cancel=()=>{if(n.active&&!n.active.cancelled){update({active:{...n.active,cancelled:true,phase:'CANCELLING'}});effects.push({type:'CANCEL'});}};
  const setDraft=(d:Draft)=>{if(d===n.draft)return;
@@ -246,13 +249,14 @@ export function reduceSession(s:Session,e:Event):Transition{
    else if(n.committed){const r=n.committed.result;if(!r.resolvedExperiment||!r.reproductionHash||r.engineBuildId!==n.build.engineBuildId||r.resolvedExperiment.artifactManifestSha256!==n.build.artifactManifestSha256){notice('Original evidence is not compatible for reproduction');break;}run(capture(n,r.config,true),e.now);}
   }break;
   case 'CANCEL':if(n.pendingRun)update({pendingRun:null});cancel();break;
+  case 'IMPORT_FILE':if(idle()&&!blocked()&&typeof File!=='undefined'&&e.file instanceof File&&e.file.size>=22&&e.file.size<=ZIP_BYTE_LIMIT){pause(e.now);launch('IMPORT',null,null,null,[],null,e.file);}else notice('Import unavailable: active operation, evidence slot or byte limit');break;
   case 'IMPORT':if(idle()&&!blocked()&&e.bytes instanceof ArrayBuffer&&e.bytes.byteLength>=22&&e.bytes.byteLength<=ZIP_BYTE_LIMIT){pause(e.now);launch('IMPORT',null,null,null,[],e.bytes);}else notice('Import unavailable: active operation, evidence slot or byte limit');break;
   case 'EXPORT':if(idle()&&!n.download.bytes){
    const v=e.target==='PENDING'?n.pending?.evidence:n.committed;
    if(!v||!v.result.lanes.some(l=>l.trace)){notice('No trace-bearing evidence selected');break;}
    if(traceBearing(n.pending)&&n.committed){notice('Two retained trace sets; explicitly release one before export');break;}
-   const subset=e.target==='COMMITTED'?n.presentation.subset:v.subset;
-   update({download:{...noDownload,status:'BUILDING',identity:v.identity}});launch('EXPORT',null,v.result,subset);
+   const format=e.format??'ZIP',subset=format==='ZIP'&&e.includeSubset===true?(e.target==='COMMITTED'?n.presentation.subset:v.subset):null;
+   update({download:{...noDownload,format,status:'BUILDING',identity:v.identity}});launch('EXPORT',null,v.result,subset);
   }break;
   case 'SUBSET':if(idle()&&!blocked()&&n.committed&&!n.committed.diagnostic){
    const ids=n.committed.result.lanes.map(l=>l.laneId).filter(id=>e.ids.includes(id));
@@ -268,9 +272,10 @@ export function reduceSession(s:Session,e:Event):Transition{
   }break;
   case 'DOWNLOAD_HANDOFF':if(idle()&&n.download.status==='AVAILABLE'&&n.download.identity===e.identity&&n.download.sha256===e.sha256){
    release(n.download.bytes);update({download:{...n.download,status:'DELIVERED_TO_BROWSER',bytes:null}});
-   if(n.committed?.identity===e.identity)update({committed:{...n.committed,downloaded:true}});
-   if(n.pending?.evidence?.identity===e.identity)update({pending:{...n.pending,evidence:{...n.pending.evidence,downloaded:true}}});
+   if(n.download.format==='ZIP'&&n.committed?.identity===e.identity)update({committed:{...n.committed,downloaded:true}});
+   if(n.download.format==='ZIP'&&n.pending?.evidence?.identity===e.identity)update({pending:{...n.pending,evidence:{...n.pending.evidence,downloaded:true}}});
   }break;
+  case 'SUMMARY_READY':if(n.active?.token===e.token&&n.active.kind==='EXPORT'&&n.download.format==='CSV'&&n.download.identity===e.identity&&!n.active.cancelled){update({active:null,download:{format:'CSV',status:'AVAILABLE',identity:e.identity,bytes:e.bytes,filename:e.filename,sha256:e.sha256}});}break;
   case 'DISCARD_DOWNLOAD':if(idle()){release(n.download.bytes);update({download:noDownload});}break;
   case 'PREFLIGHT':if(n.active?.token===e.token&&n.active.kind==='START'){update({active:{...n.active,preflight:e.data,phase:n.active.cancelled?'CANCELLING':e.data.resolvedExperiment?'SIMULATE':'PREFLIGHT'}});}break;
   case 'PROGRESS':if(n.active?.token===e.token&&!n.active.cancelled){
@@ -298,7 +303,7 @@ export function reduceSession(s:Session,e:Event):Transition{
    }else if(a.kind==='IMPORT'&&m.type==='IMPORT_RESULT'){
     const v=record(m.payload.result,true,m.payload.subset);update({pending:{kind:'IMPORT',evidence:v,detail:'Review validated imported evidence',reports:null}});
    }else if(a.kind==='SUBSET'&&m.type==='SUBSET_RESULT'&&n.committed?.identity===m.payload.evidenceIdentity){update({presentation:{...n.presentation,subset:m.payload.view,window:'C'}});}
-   else if(a.kind==='EXPORT'&&m.type==='EXPORT_RESULT'&&n.download.identity===m.payload.evidenceIdentity){update({download:{status:'AVAILABLE',identity:m.payload.evidenceIdentity,bytes:m.payload.bytes,filename:m.payload.filename,sha256:m.payload.sha256}});}
+   else if(a.kind==='EXPORT'&&m.type==='EXPORT_RESULT'&&n.download.identity===m.payload.evidenceIdentity){update({download:{format:'ZIP',status:'AVAILABLE',identity:m.payload.evidenceIdentity,bytes:m.payload.bytes,filename:m.payload.filename,sha256:m.payload.sha256}});}
    else{notice(m.type==='FAULT'?m.payload.detail:m.type==='CANCELLED'?'Operation cancelled':'Unexpected terminal response');if(a.kind==='EXPORT')update({download:{...n.download,status:m.type==='CANCELLED'?'CANCELLED':'FAILED'}});}
   }break;
   case 'ROUTE':{const route=(['#experiment','#controller','#analysis','#theory'].includes(e.route)?e.route:'#experiment') as Route;if(route!==e.route&&e.route!=='')notice('Unknown route; showing experiment');if(route==='#theory')pause(e.now);update({presentation:{...n.presentation,route}});}break;
@@ -337,9 +342,25 @@ export class SessionController{
   if(e.type==='RELEASE'){this.client.release(e.value);return;}
   if(e.type==='CANCEL'){this.client.cancel();return;}
   const a=e.active,token=a.token,events:ClientEvents={progress:progress=>this.dispatch({type:'PROGRESS',token,progress}),preflight:data=>this.dispatch({type:'PREFLIGHT',token,data})};
+  const readImport=async():Promise<Result<WorkerOutput>>=>{
+   const bytes=e.file?await e.file.arrayBuffer():e.bytes!;
+   if(this.closed||this.current.active?.token!==token||this.current.active.cancelled)return {ok:false,code:'CANCELLED',field:null,detail:'Import cancelled before transfer'};
+   return this.client.import(bytes,events);
+  };
   const perform=async()=>{try{
-   const r=a.kind==='START'?await this.client.start(a.capture!.binding,events):a.kind==='PREVIEW'?await this.client.preview(a.capture!.binding,a.capture!.revision,events):a.kind==='IMPORT'?await this.client.import(e.bytes!,events):a.kind==='EXPORT'?await this.client.export(a.source!,a.subset,events):await this.client.subset(a.source!,a.ids,events);
-   if(!this.closed&&this.current.active?.token===token)this.dispatch({type:'TERMINAL',token,response:r});
+   const r=a.kind==='START'?await this.client.start(a.capture!.binding,events):a.kind==='PREVIEW'?await this.client.preview(a.capture!.binding,a.capture!.revision,events):a.kind==='IMPORT'?await readImport():a.kind==='EXPORT'?await this.client.export(a.source!,a.subset,events):await this.client.subset(a.source!,a.ids,events);
+   if(!this.closed&&this.current.active?.token===token&&a.kind==='EXPORT'&&this.current.download.format==='CSV'&&r.ok&&r.value.type==='EXPORT_RESULT'){
+    const zip=r.value.payload;
+    const stopped=()=>this.closed||this.current.active?.token!==token||this.current.active.cancelled;
+    try{
+     const csv=await extractGeneratedSummary(zip.bytes,{cancelled:stopped});
+     if(stopped()){this.dispatch({type:'TERMINAL',token,response:{ok:false,code:'CANCELLED',field:null,detail:'Summary preparation cancelled'}});return;}
+     if(!csv.ok){this.dispatch({type:'TERMINAL',token,response:csv});return;}
+     const b=csv.value.bytes;
+     if(!(b.buffer instanceof ArrayBuffer)||b.byteOffset!==0||b.byteLength!==b.buffer.byteLength)throw Error('Summary buffer not compact');
+     this.dispatch({type:'SUMMARY_READY',token,identity:zip.evidenceIdentity,bytes:b.buffer,filename:zip.filename.replace(/-evidence\.zip$/,'-summary.csv'),sha256:csv.value.sha256});
+    }finally{this.client.release(zip.bytes);}
+   }else if(!this.closed&&this.current.active?.token===token)this.dispatch({type:'TERMINAL',token,response:r});
    else if(r.ok){const m=r.value;if('result' in m.payload&&m.payload.result)this.client.release(m.payload.result);if(m.type==='EXPORT_RESULT')this.client.release(m.payload.bytes);}
   }catch(error){this.dispatch({type:'TERMINAL',token,response:{ok:false,code:'ENGINE_FAULT',field:null,detail:String(error)}});}};
   void perform();

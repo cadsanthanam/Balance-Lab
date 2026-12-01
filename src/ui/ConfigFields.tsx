@@ -32,7 +32,7 @@ export function ConfigFields({session,dispatch,now,children}:{session:Session;di
     if(locked)return;
     dispatch({type:'RUN',now:now()});
     if(issue){const target=issue.field?e.currentTarget.elements.namedItem(issue.field):null;
-      if(target&&'focus' in target&&typeof target.focus==='function')target.focus();
+      if(target&&'focus' in target&&typeof target.focus==='function'){if(target instanceof HTMLElement)for(let node=target.parentElement;node;node=node.parentElement)if(node instanceof HTMLDetailsElement)node.open=true;target.focus();}
       else e.currentTarget.querySelector<HTMLElement>('#bl-config-error')?.focus();
     }
   };
@@ -44,7 +44,15 @@ export function ConfigFields({session,dispatch,now,children}:{session:Session;di
       </select>
     </div>
     <p><strong>{lesson.question}</strong></p>
+    <p className="bl-small">Draft: {FIELDS.map(f=>{const v=d.fields[f.path];return f.label+' '+(v?.error?'invalid':v?.raw??'unavailable')+' '+f.unit;}).join(' · ')}</p>
+    <div className="bl-actions">
+      <button type="submit" className="bl-primary" aria-disabled={blocked} aria-describedby={issue?'bl-config-error':locked?'bl-config-lock':undefined}>Run experiment</button>
+      {session.active&&<button type="button" onClick={()=>dispatch({type:'CANCEL'})} disabled={session.active.cancelled}>Cancel</button>}
+      <button type="button" onClick={()=>dispatch({type:'PRESET',id:d.origin})}>Reset draft</button>
+    </div>
+    <a href="#bl-settings" onClick={e=>{e.preventDefault();document.getElementById('bl-settings')?.focus();}}>Edit settings</a>
     <details><summary>Experiment guidance</summary><div className="bl-stack"><p>{lesson.context}</p><ol>{lesson.steps.map(s=><li key={s}>{s}</li>)}</ol><p>{lesson.comparison}</p><p>{lesson.interpretation}</p></div></details>
+    <h3 id="bl-settings" tabIndex={-1}>Physical settings</h3>
     {FIELDS.map(f=><Field key={f.path} {...f} session={session} dispatch={dispatch} help={f.path==='/plant/hM'&&d.fields['/plant/mpKg']?.lastValidSI===0?f.help+' Position does not affect this unloaded model.':f.help}/>)}
     <div className="bl-field"><label htmlFor="bl-ts">Controller sample period (ms)</label>
       <select id="bl-ts" name="/tsUs" value={d.template.tsUs} aria-describedby="bl-ts-help" onChange={e=>dispatch({type:'PERIOD',tsUs:Number(e.currentTarget.value) as ExperimentConfig['tsUs']})}>
@@ -57,10 +65,6 @@ export function ConfigFields({session,dispatch,now,children}:{session:Session;di
     {children}
     {issue&&<p id="bl-config-error" tabIndex={-1} className="bl-error">{issue.detail}</p>}
     {locked&&<p id="bl-config-lock" className="bl-help">Finish the active operation or explicitly resolve pending evidence before running again.</p>}
-    <div className="bl-actions">
-      <button type="submit" className="bl-primary" aria-disabled={blocked} aria-describedby={issue?'bl-config-error':locked?'bl-config-lock':undefined}>Run experiment</button>
-      {session.active&&<button type="button" onClick={()=>dispatch({type:'CANCEL'})} disabled={session.active.cancelled}>Cancel</button>}
-      <button type="button" onClick={()=>dispatch({type:'PRESET',id:d.origin})}>Reset draft</button>
-    </div>
+
   </form>;
 }

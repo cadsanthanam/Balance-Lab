@@ -1,6 +1,6 @@
 /** BL06 R009: orthographic fixed pivot. No state integration. */
 import {useId} from 'react';
-import type {ExperimentResult,LaneId} from '../core/contracts.js';
+import type {ExperimentResult,LaneId,ExperimentConfig} from '../core/contracts.js';
 import {snapshot} from '../app/viewQueries.js';
 import {displayNumber,physicalLabel} from './Status.js';
 import {SOURCE_LABELS} from '../content/lessons.js';
@@ -31,4 +31,11 @@ export function Pendulum({result,laneId,cursorS}:{result:ExperimentResult;laneId
   {v.ended&&<p>{physicalLabel(lane,v.timeS)}{v.frozen?' — terminal pose retained':''}. {v.lastApplied&&<>Last applied interval: {v.lastApplied.t0S}–{v.lastApplied.t1S} s, {displayNumber(v.lastApplied.transaction.appliedNm,'N·m')}.</>}</p>}
   <details><summary>Snapshot values (exact SI)</summary><p>Stored-query time: {v.timeS} s. Angle: {v.state[0]} rad. Rate: {v.state[1]} rad/s.</p><p>Raw torque: {command?.rawNm??'Unavailable'} N·m. Current applied torque: {command?.appliedNm??'Unavailable'} N·m. Current disturbance: {v.currentDisturbanceNm??'Unavailable'} N·m.</p></details>
  </figure>;
+}
+
+
+/** Validated static configuration only. No fictitious trace/command. */
+export function DraftPendulum({config:c}:{config:ExperimentConfig}){
+ const p=pivotPoint(.6,c.theta0Rad),m=pivotPoint(c.plant.hM,c.theta0Rad);
+ return <figure className="bl-panel bl-stack" style={{margin:0}}><figcaption>Static initial configuration — no simulation</figcaption><svg className="bl-apparatus" viewBox="0 0 240 208" width="100%" role="img" aria-label={'Initial configuration angle '+c.theta0Rad+' radians; no trajectory'}><path d="M24 140 H216 M120 140 V36" stroke="var(--bl-muted)" strokeDasharray="5 4" fill="none"/><path d="M100 156 L120 140 L140 156 Z" fill="none" stroke="currentColor"/><line x1="120" y1="140" x2={p[0]} y2={p[1]} stroke="currentColor" strokeWidth="7"/>{c.plant.mpKg!==0&&<circle cx={m[0]} cy={m[1]} r="7" fill="var(--bl-accent)" stroke="currentColor"/>}<circle cx="120" cy="140" r="4" fill="var(--bl-surface)" stroke="currentColor"/></svg><p>Configured initial angle: {c.theta0Rad} rad. No current actuator or measured response.</p></figure>;
 }
