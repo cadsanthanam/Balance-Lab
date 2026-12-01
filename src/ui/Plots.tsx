@@ -1,5 +1,11 @@
 /** BL06 R010: bounded display series, actual held intervals and exact shared cursor. */
-import {useEffect,useState,useId,useMemo} from 'react';
+import {useEffect,useState,useRef,useMemo} from 'react';
+import {init,use} from 'echarts/core';
+import type {EChartsCoreOption} from 'echarts/core';
+import {LineChart,ScatterChart} from 'echarts/charts';
+import {GridComponent,LegendComponent,TooltipComponent,MarkLineComponent,MarkAreaComponent} from 'echarts/components';
+import {SVGRenderer} from 'echarts/renderers';
+use([LineChart,ScatterChart,GridComponent,LegendComponent,TooltipComponent,MarkLineComponent,MarkAreaComponent,SVGRenderer]);
 import type {Session,Event} from '../app/session.js';
 import type {ExperimentResult,LaneId,PublicGainSourceId,Result} from '../core/contracts.js';
 import {heldSeries,stateSeries,snapshot} from '../app/viewQueries.js';
@@ -13,24 +19,38 @@ export function laneStyle(source:PublicGainSourceId,id:LaneId):readonly [string,
  return styles[source];
 }
 export function plotPath(points:readonly PlotPoint[],x:(t:number)=>number,y:(v:number)=>number):string{return points.map((p,i)=>(i?'L':'M')+x(p.timeS)+' '+y(p.value)).join(' ');}
+/** Rendering only. No chart-side sampling, classification or analysis. */
+export function ScientificChart({option,label,square=false,onSeek}:{option:EChartsCoreOption;label:string;square?:boolean;onSeek?:(t:number)=>void}){
+ const host=useRef<HTMLDivElement>(null),instance=useRef<ReturnType<typeof init>|null>(null);
+ useEffect(()=>{
+  if(!host.current)return;
+  const chart=init(host.current,undefined,{renderer:'svg'});instance.current=chart;
+  const observer=new ResizeObserver(()=>chart.resize());observer.observe(host.current);
+  return ()=>{observer.disconnect();chart.dispose();instance.current=null;};
+ },[]);
+ useEffect(()=>{instance.current?.setOption(option,{notMerge:true,lazyUpdate:false});},[option]);
+ useEffect(()=>{
+  const chart=instance.current;if(!chart||!onSeek)return;
+  const zr=chart.getZr();
+  const handler=(e:{offsetX:number;offsetY:number})=>{
+   if(!chart.containPixel({gridIndex:0},[e.offsetX,e.offsetY]))return;
+   const time=chart.convertFromPixel({xAxisIndex:0},e.offsetX);
+   if(typeof time==='number'&&Number.isFinite(time))onSeek(time);
+  };
+  zr.on('click',handler);return ()=>{zr.off('click',handler);};
+ },[onSeek]);
+ return <div ref={host} role="img" aria-label={label} className={square?'bl-chart bl-chart-square':'bl-chart'}/>;
+}
+const pattern=(dash:string):'solid'|number[]=>dash?dash.split(' ').map(Number):'solid';
 function Chart({title,unit,series,extent,cursor,band,disturbance,seek,terminals,errors=[]}:{title:string;unit:string;series:readonly Series[];extent:Extent;cursor:number;band:number|null;disturbance:number;seek:(t:number)=>void;terminals:readonly {timeS:number;label:string}[];errors?:readonly string[]}){
- const uid=useId(),lo=Math.min(0,...series.flatMap(s=>s.points.map(p=>p.value-p.uncertainty)),band===null?0:-band),hi=Math.max(0,...series.flatMap(s=>s.points.map(p=>p.value+p.uncertainty)),band??0),span=hi-lo||1;
- const low=lo-span*.08,high=hi+span*.08,x=(t:number)=>58+(t-extent[0])/(extent[1]-extent[0])*532,y=(v:number)=>20+(high-v)/(high-low)*180;
- const a=Math.max(extent[0],2.5),b=Math.min(extent[1],2.75),present=series.some(s=>s.points.length);
+ const lo=Math.min(0,...series.flatMap(s=>s.points.map(p=>p.value-p.uncertainty)),band===null?0:-band),hi=Math.max(0,...series.flatMap(s=>s.points.map(p=>p.value+p.uncertainty)),band??0),span=hi-lo||1;
+ const low=lo-span*.08,high=hi+span*.08,a=Math.max(extent[0],2.5),b=Math.min(extent[1],2.75),present=series.some(s=>s.points.length);
+ const lines=[{yAxis:0,name:'Zero'},...(band===null?[]:[{yAxis:band,name:'Upper reference'},{yAxis:-band,name:'Lower reference'}]),...terminals.filter(t=>t.timeS>=extent[0]&&t.timeS<=extent[1]).map(t=>({xAxis:t.timeS,name:t.label+' terminal'})),...(cursor>=extent[0]&&cursor<=extent[1]?[{xAxis:cursor,name:'Cursor',lineStyle:{color:'#17283A',type:'solid'}}]:[])];
+ const areas=[...(band===null?[]:[[{yAxis:-band,itemStyle:{color:'rgba(7,94,89,0.07)'}},{yAxis:band}]]),...(b>a?[[{xAxis:a,itemStyle:{color:'rgba(133,76,0,0.10)'}},{xAxis:b}]]:[])];
+ const option:EChartsCoreOption={animation:false,backgroundColor:'transparent',textStyle:{color:'#17283A',fontFamily:'system-ui'},grid:{left:58,right:22,top:20,bottom:46},xAxis:{type:'value',name:'Time (s)',nameLocation:'middle',nameGap:28,min:extent[0],max:extent[1],axisLabel:{hideOverlap:true}},yAxis:{type:'value',name:unit,min:low,max:high,axisLabel:{formatter:(v:number)=>displayNumber(v)}},tooltip:{show:false},series:series.map((s,i)=>({type:'line',name:s.label,data:s.points.map(p=>[p.timeS,p.value]),animation:false,smooth:false,connectNulls:false,showSymbol:s.points.length===1,symbol:'circle',symbolSize:5,lineStyle:{color:s.color,type:pattern(s.dash),width:1.8},itemStyle:{color:s.color},...(i===0?{markLine:{silent:true,symbol:'none',label:{show:false},lineStyle:{color:'#64748B',type:'dashed'},data:lines},markArea:{silent:true,label:{show:false},data:areas}}:{})}))};
  return <section className="bl-panel bl-stack"><h3>{title} ({unit})</h3>
  {errors.map((e,i)=><p key={i} className="bl-error">{e}</p>)}
- {present?<><svg viewBox="0 0 620 240" width="100%" role="img" aria-labelledby={uid} onClick={e=>{const rect=e.currentTarget.getBoundingClientRect();const p=(e.clientX-rect.left)/rect.width*620;if(p>=58&&p<=590)seek(extent[0]+(p-58)/532*(extent[1]-extent[0]));}}>
- <title id={uid}>{title} over accepted time; exact values available in data table and time input</title>
- {band!==null&&<rect x="58" y={y(band)} width="532" height={y(-band)-y(band)} fill="var(--bl-accent)" opacity=".08"/>}
- {b>a&&<rect x={x(a)} y="20" width={x(b)-x(a)} height="180" fill="var(--bl-warning)" opacity=".12"/>}
- <path d={'M58 '+y(0)+' H590 M58 20 V200 H590'} stroke="var(--bl-muted)" fill="none"/>
- {[low,0,high].map((v,i)=><text key={i} x="53" y={y(v)+4} fontSize="11" textAnchor="end" fill="var(--bl-text)">{displayNumber(v)}</text>)}
- {[extent[0],(extent[0]+extent[1])/2,extent[1]].map(t=><text key={t} x={x(t)} y="218" fontSize="11" textAnchor="middle" fill="var(--bl-text)">{displayNumber(t)}</text>)}<text x="324" y="234" fontSize="12" textAnchor="middle" fill="var(--bl-text)">Time (s)</text>
- {band!==null&&[-band,band].map(v=><line key={v} x1="58" x2="590" y1={y(v)} y2={y(v)} stroke="var(--bl-accent)" strokeDasharray="3 4"/>)}
- {series.map(s=><g key={s.label}><path d={plotPath(s.points,x,y)} fill="none" stroke={s.color} strokeWidth="1.8" strokeDasharray={s.dash||undefined}/>{s.points.length===1&&<circle cx={x(s.points[0]!.timeS)} cy={y(s.points[0]!.value)} r="3" fill={s.color}/>}</g>)}
- {terminals.filter(t=>t.timeS>=extent[0]&&t.timeS<=extent[1]).map((t,i)=><line key={i} x1={x(t.timeS)} x2={x(t.timeS)} y1="20" y2="200" stroke="var(--bl-muted)" strokeDasharray="2 3"><title>{t.label} at {t.timeS} s</title></line>)}
- {cursor>=extent[0]&&cursor<=extent[1]&&<line x1={x(cursor)} x2={x(cursor)} y1="20" y2="200" stroke="var(--bl-text)"/>}
- </svg><div className="bl-actions">{series.map(s=><span key={s.label}><svg width="32" height="12" aria-hidden="true"><line x1="1" x2="31" y1="6" y2="6" stroke={s.color} strokeWidth="2" strokeDasharray={s.dash||undefined}/></svg> {s.label}</span>)}</div><p className="bl-small">Window {extent[0]}–{extent[1]} s. {disturbance===0?'Scheduled pulse window; no disturbance.':'Pulse: '+disturbance+' N·m from 2.50 to 2.75 s.'} Vertical markers show actual terminal times: {terminals.map(t=>t.label+' '+t.timeS+' s').join('; ')}.</p></>:<p>No display series available for this window.</p>}
+ {present?<><ScientificChart option={option} label={title+' over accepted time. Exact values in time input and data table.'} onSeek={seek}/><div className="bl-actions">{series.map(s=><span key={s.label}><svg width="32" height="12" aria-hidden="true"><line x1="1" x2="31" y1="6" y2="6" stroke={s.color} strokeWidth="2" strokeDasharray={s.dash||undefined}/></svg> {s.label}</span>)}</div><p className="bl-small">Window {extent[0]}–{extent[1]} s. {disturbance===0?'Scheduled pulse window; no disturbance.':'Scheduled pulse: '+disturbance+' N·m from 2.50 to 2.75 s.'} Terminal markers: {terminals.map(t=>t.label+' '+t.timeS+' s').join('; ')}.</p></>:<p>No display series available for this window.</p>}
  </section>;
 }
 type StateData=Readonly<{id:LaneId;angle:Result<readonly PlotPoint[]>;rate:Result<readonly PlotPoint[]>}>;
@@ -48,7 +68,7 @@ export function Plots({session:s,dispatch}:{session:Session;dispatch:(e:Event)=>
  const seek=(t:number)=>{if(s.replay.endS!==null&&t<=s.replay.endS)dispatch({type:'REPLAY',event:{type:'SEEK',timeS:t}});};
  const laneSeries=(axis:'angle'|'rate'):Series[]=>rows.flatMap(row=>{const l=r.config.lanes.find(l=>l.laneId===row.id),v=row[axis];if(!l||!visible.includes(row.id)||!v.ok)return [];const [color,dash]=laneStyle(l.gainSpec.sourceId,row.id);return [{label:row.id+' · '+SOURCE_LABELS[l.gainSpec.sourceId],color,dash,points:v.value}];});
  const errors=(axis:'angle'|'rate')=>rows.flatMap(row=>{const v=row[axis];return visible.includes(row.id)&&!v.ok?[row.id+': '+v.detail]:[];});
- const term=r.lanes.flatMap(l=>l.trace?[{timeS:l.trace.terminal.tS,label:l.laneId}]:[]);
+ const term=r.lanes.flatMap(l=>l.trace?[{timeS:l.trace.terminal.tS,label:l.laneId+' · '+l.trace.terminal.reason}]:[]);
  const common={extent,cursor:s.replay.cursorS,disturbance:r.config.disturbanceNm,seek,terminals:term};
  const held=(keys:readonly ('rawNm'|'appliedNm'|'pNm'|'iNm'|'dNm'|'xIBeforeNm')[]):Series[]=>keys.flatMap((key,i)=>{const v=heldData.find(x=>x.key===key)?.value;return v?.ok?[{label:({rawNm:'Raw',appliedNm:'Applied',pNm:'P',iNm:'I',dNm:'D',xIBeforeNm:'Integral state'})[key],color:['#195A9A','#96520B','#06766B'][i%3]!,dash:['','6 3','8 3 2 3'][i%3]!,points:v.value}]:[];});
  const q=snapshot(r,id,s.replay.cursorS);
@@ -56,6 +76,7 @@ export function Plots({session:s,dispatch}:{session:Session;dispatch:(e:Event)=>
  <div className="bl-actions">{r.config.lanes.map(l=><button type="button" key={l.laneId} aria-pressed={visible.includes(l.laneId)} onClick={()=>dispatch({type:'LEGEND',lane:l.laneId})}>{l.laneId} · {SOURCE_LABELS[l.gainSpec.sourceId]}</button>)}<button type="button" onClick={()=>dispatch({type:'LEGEND',lane:null})}>Show all</button></div>
  <p className="bl-help">Display only: at most 2,000 state points per series, with owner extrema checks. Unresolved extrema suppress that series. Curves do not determine metrics or comparison subsets. Exact cursor and stored data tables are the numerical alternatives.</p>
  {!ready?<p role="status">Preparing accepted dense display series…</p>:visible.length===0?<p>No state series selected.</p>:<><Chart {...common} title="Angle" unit="°" band={1} series={laneSeries('angle')} errors={errors('angle')}/><Chart {...common} title="Angular rate" unit="°/s" band={5} series={laneSeries('rate')} errors={errors('rate')}/></>}
+ <p className="bl-small">{r.config.disturbanceNm===0?"No disturbance exposure.":r.lanes.map(l=>l.laneId+": "+(!l.trace?"not executed":l.trace.terminal.tS<=2.5?"pulse not reached":l.trace.terminal.tS<2.75?"partial pulse exposure "+(l.trace.terminal.tS-2.5)+" s":"full pulse exposure 0.25 s")).join("; ")}</p>
  <div className="bl-field"><label htmlFor="plot-lane">Command and PID lane</label><select id="plot-lane" value={id} onChange={e=>dispatch({type:'SELECT_LANE',lane:e.currentTarget.value as LaneId})}>{r.config.lanes.map(l=><option key={l.laneId}>{l.laneId}</option>)}</select></div>
  <Chart {...common} title="Raw and applied torque" unit="N·m" band={r.config.capNm} series={held(['rawNm','appliedNm'])}/><Chart {...common} title="PID contributions" unit="N·m" band={null} series={held(['pNm','iNm','dNm'])}/><Chart {...common} title="Integral state before command" unit="N·m" band={null} series={held(['xIBeforeNm'])}/>
  {q.ok&&<p>Exact cursor: {q.value.timeS} s · angle {displayNumber(q.value.thetaDeg,'°')} · rate {displayNumber(q.value.omegaDegS,'°/s')} · applied {displayNumber(q.value.currentCommand?.transaction.appliedNm??null,'N·m')}. {q.value.ended?'Terminal — no current input.':''}</p>}

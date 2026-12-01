@@ -82,3 +82,7 @@ fieldset.bl-panel { margin: 0; min-inline-size: 0; }
 .bl-panel svg { display: block; max-width: 100%; height: auto; }
 .bl-actions span svg { display: inline-block; vertical-align: middle; }
 @media (max-width: 767px) { .bl-pole-grid { grid-template-columns: minmax(0,1fr); } }
+
+.bl-chart { width: 100%; height: 260px; min-width: 0; }
+.bl-chart-square { height: auto; aspect-ratio: 1; }
+.bl-apparatus { max-width: 300px !important; margin-inline: auto; }

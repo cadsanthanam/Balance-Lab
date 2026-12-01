@@ -87,3 +87,16 @@ describe('Wave 8B geometry and read-only presentation',()=>{
   s=reduceSession(s,{type:'EDIT',path:'/lanes/0/gainSpec/gains/ki',raw:'-'}).state;expect(s.draft.canonical).toBeNull();expect(s.draft.fields['/lanes/1/gainSpec/gains/ki']?.raw).toBe('-');
  });
 });
+
+describe('Wave 8B nontrivial accepted traces and reduced poles',()=>{
+ it('actual early-ended lane freezes without extrapolation, surviving lane retains its time',async()=>{
+  const config=get(commitDraft({...preset,plant:{...preset.plant,mpKg:0},theta0Rad:8*Math.PI/180,disturbanceNm:0,capNm:12,comparisonFactor:'GAIN_SOURCE',lanes:[{laneId:'lane-1',gainSpec:{sourceId:'BL.GAIN.MANUAL.1',gains:{kp:0,ki:0,kd:0}},antiWindup:'CONDITIONAL'},{laneId:'lane-2',gainSpec:{sourceId:'BL.GAIN.SCHEDULED.1'},antiWindup:'CONDITIONAL'}]}));
+  const b:RunBinding={...build,config},r=get(await assemble('mixed-view',b,get(runHash(b)),ctx,{yieldTask:async()=>{}})).result;
+  const t=r.lanes[0]!.trace!,other=r.lanes[1]!.trace!;expect(t.terminal.reason).toBe('TILT_LIMIT');expect(other.terminal.reason).toBe('HORIZON_REACHED');
+  const q=get(snapshot(r,'lane-1',8));expect(q.frozen).toBe(true);expect(q.timeS).toBe(t.terminal.tS);expect(q.state).toEqual(t.terminal.lastState);expect(q.currentCommand).toBeNull();expect(q.currentDisturbanceNm).toBeNull();expect(q.state[1]).not.toBe(0);
+  expect(get(snapshot(r,'lane-2',8)).timeS).toBe(8);expect(r.lanes[0]!.stability?.discrete.roots.length).toBe(2);
+  const p=await stateSeries(r,'lane-1','ANGLE',FIT);
+  if(p.ok){expect(p.value.length).toBeLessThanOrEqual(2000);expect(p.value.at(-1)?.timeS).toBe(t.terminal.tS);expect(p.value.every(v=>v.timeS<=t.terminal.tS)).toBe(true);}else expect(p.detail).toContain('Extrema not resolved');
+  const html=render(createElement(Pendulum,{result:r,laneId:'lane-1',cursorS:8}));expect(html).toContain('terminal pose retained');expect(html).toContain('No current command');expect(html).toContain('0 kg at');expect(html).not.toContain('fill="var(--bl-accent)" stroke="var(--bl-text)"');
+ },180000);
+});
