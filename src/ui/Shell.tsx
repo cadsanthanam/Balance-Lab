@@ -1,7 +1,7 @@
 /** Persistent shell. Hash/history and document title effects are owned by App. */
 import {useRef} from 'react';
 import type {ReactNode} from 'react';
-import type {Session} from '../app/session.js';
+import type {RenderSession as Session} from '../app/session.js';
 import {headerStatus,settingsDiffer} from '../app/session.js';
 export const ROUTES = [
   ['#experiment','Experiment'],

@@ -1,5 +1,5 @@
 /** BL06 §18.2 / BL05: only supplied inference and provenance; no training in UI. */
-import type {Session} from '../app/session.js';
+import type {RenderSession as Session} from '../app/session.js';
 import type {PreflightReport} from '../core/contracts.js';
 import {evidenceMetadata} from '../app/viewQueries.js';
 import {displayNumber} from './Status.js';

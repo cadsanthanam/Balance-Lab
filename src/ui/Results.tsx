@@ -1,8 +1,9 @@
 /** BL06 §17: outcome axes precede exact metrics. No computed ranking. */
 import {useState} from 'react';
-import type {Session,Event} from '../app/session.js';
+import type {RenderSession as Session,Event} from '../app/session.js';
 import {settingsDiffer} from '../app/session.js';
-import type {ExperimentResult,MetricValue,MetricId,LaneId,WindowId,ExperimentConfig} from '../core/contracts.js';
+import type {MetricValue,MetricId,LaneId,WindowId,ExperimentConfig} from '../core/contracts.js';
+import type {RenderResult as ExperimentResult} from '../app/viewQueries.js';
 import {METRIC_REGISTRY} from '../core/contracts.js';
 import {evidenceMetadata,metricRows,eligibleSubsetLanes} from '../app/viewQueries.js';
 import {radiansToDegrees} from '../core/units.js';

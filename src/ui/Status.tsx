@@ -1,6 +1,6 @@
 /** Present independent owner status axes. Completion is not stability. */
 import type {LaneResult,StabilityStatus,TimingOutcome} from '../core/contracts.js';
-import type {Session} from '../app/session.js';
+import type {RenderSession as Session} from '../app/session.js';
 import {settingsDiffer} from '../app/session.js';
 export function displayNumber(value:number|null,unit=''):string{
   if(value===null||!Number.isFinite(value))return '—';

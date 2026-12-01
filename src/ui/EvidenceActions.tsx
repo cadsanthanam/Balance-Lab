@@ -1,6 +1,6 @@
 /** BL06 §14/17, BL07 §14: explicit evidence transactions and local file handoff. */
 import {useEffect,useState} from 'react';
-import type {Session} from '../app/session.js';
+import type {RenderSession as Session} from '../app/session.js';
 import {evidenceMetadata} from '../app/viewQueries.js';
 import {ZIP_BYTE_LIMIT} from '../workers/protocol.js';
 import {SettingsStrip} from './Results.js';

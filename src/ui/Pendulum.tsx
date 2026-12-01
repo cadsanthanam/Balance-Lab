@@ -1,6 +1,7 @@
 /** BL06 R009: orthographic fixed pivot. No state integration. */
 import {useId} from 'react';
-import type {ExperimentResult,LaneId,ExperimentConfig} from '../core/contracts.js';
+import type {LaneId,ExperimentConfig} from '../core/contracts.js';
+import type {RenderResult as ExperimentResult} from '../app/viewQueries.js';
 import {snapshot} from '../app/viewQueries.js';
 import {displayNumber,physicalLabel} from './Status.js';
 import {SOURCE_LABELS} from '../content/lessons.js';

@@ -19,18 +19,31 @@ export function zoom(extent:Extent,action:'FIT'|'DETAIL'|'LEFT'|'RIGHT',cursor:n
  const width=action==='DETAIL'?1:extent[1]-extent[0],start=action==='DETAIL'?cursor-.5:extent[0]+(action==='LEFT'?-.5:.5);
  const a=Math.min(8-width,Math.max(0,start));return Object.freeze([a,a+width]);
 }
-function findTrace(r:ExperimentResult,id:LaneId):TraceStore{
- const t=r.lanes.find(l=>l.laneId===id)?.trace;require(t,'No valid trajectory available');return t;
+// Renderers receive only metadata and an opaque identity. The owner revokes the
+// lookup on explicit release; no full numerical column is exposed by this port.
+type RenderLane=Omit<ExperimentResult['lanes'][number],'trace'>&Readonly<{trace:Pick<TraceStore,'header'|'counts'|'terminal'>|null}>;
+export type RenderResult=Omit<ExperimentResult,'lanes'>&Readonly<{lanes:readonly RenderLane[]}>;
+const projections=new WeakMap<ExperimentResult,RenderResult>(),owners=new WeakMap<RenderResult,ExperimentResult>();
+export function restrictResult(r:ExperimentResult):RenderResult{
+ const prior=projections.get(r);if(prior)return prior;
+ const result:RenderResult=Object.freeze({...r,lanes:Object.freeze(r.lanes.map(({trace,...l})=>Object.freeze({...l,trace:trace?Object.freeze({header:trace.header,counts:trace.counts,terminal:trace.terminal}):null})))});
+ projections.set(r,result);owners.set(result,r);return result;
 }
-export function snapshot(r:ExperimentResult,id:LaneId,cursorS:number){
+export function revokeResult(r:ExperimentResult):void{const p=projections.get(r);if(p){owners.delete(p);projections.delete(r);}}
+function findTrace(r:RenderResult,id:LaneId):TraceStore{
+ const t=(owners.get(r)??r).lanes.find(l=>l.laneId===id)?.trace;
+ require(t&&'states' in t&&'segments' in t&&'commandNumbers' in t&&'commandFlags' in t,'No retained accepted trajectory available');
+ return t as TraceStore;
+}
+export function snapshot(r:RenderResult,id:LaneId,cursorS:number){
  try{const t=findTrace(r,id),end=Math.max(...r.lanes.flatMap(l=>l.trace?[l.trace.terminal.tS]:[]));require(Number.isFinite(cursorS)&&cursorS>=0&&cursorS<=end,'No accepted trajectory at this time');
   const q=take(sampleAt(t,Math.min(cursorS,t.terminal.tS)));
   return ok(Object.freeze({...q,cursorS,frozen:cursorS>t.terminal.tS,terminalReason:q.ended?t.terminal.reason:null,thetaDeg:radiansToDegrees(q.state[0]),omegaDegS:radiansToDegrees(q.state[1])}));
  }catch(e){return error(e);}
 }
-export function statePage(r:ExperimentResult,id:LaneId,offset:number):Result<Page<StateSample>>{try{return pageStates(findTrace(r,id),offset,100);}catch(e){return error(e);}}
-export function commandPage(r:ExperimentResult,id:LaneId,offset:number):Result<Page<CommandInterval>>{try{return pageCommands(findTrace(r,id),offset,100);}catch(e){return error(e);}}
-export function pageAtTime(r:ExperimentResult,id:LaneId,timeS:number,kind:'STATE'|'COMMAND'):Result<number>{
+export function statePage(r:RenderResult,id:LaneId,offset:number):Result<Page<StateSample>>{try{return pageStates(findTrace(r,id),offset,100);}catch(e){return error(e);}}
+export function commandPage(r:RenderResult,id:LaneId,offset:number):Result<Page<CommandInterval>>{try{return pageCommands(findTrace(r,id),offset,100);}catch(e){return error(e);}}
+export function pageAtTime(r:RenderResult,id:LaneId,timeS:number,kind:'STATE'|'COMMAND'):Result<number>{
  try{const t=findTrace(r,id);require(Number.isFinite(timeS)&&timeS>=0&&timeS<=t.terminal.tS,'Time outside accepted trace');
   const total=kind==='STATE'?t.counts.stateCount:t.counts.commandCount;let l=0,u=total;
   while(l<u){const m=Math.floor((l+u)/2),edge=kind==='STATE'?take(pageStates(t,m,1)).records[0]!.tS:take(pageCommands(t,m,1)).records[0]!.t1S;
@@ -38,7 +51,7 @@ export function pageAtTime(r:ExperimentResult,id:LaneId,timeS:number,kind:'STATE
   return ok(Math.floor(Math.min(l,Math.max(0,total-1))/100)*100);
  }catch(e){return error(e);}
 }
-export function metricRows(r:ExperimentResult,id:LaneId,w:WindowId,subset:ComparisonView|null=null){
+export function metricRows(r:RenderResult,id:LaneId,w:WindowId,subset:ComparisonView|null=null){
  if(w==='C'&&subset){if(subset.reproductionHash!==r.reproductionHash)return fail('Subset identity mismatch');return ok(Object.freeze((subset.metricsByLane.find(l=>l.laneId===id)?.metrics??[]).slice()));}
  return ok(Object.freeze((r.lanes.find(l=>l.laneId===id)?.metrics??[]).filter(m=>m.windowId===w)));
 }
@@ -47,7 +60,7 @@ const point=(timeS:number,value:number,side:PlotPoint['side']='STORED',uncertain
 /** Display extrema only; certified root isolation supplied by the numerical owner.
  * Conservative fallback when ordering or stored endpoint identity is unresolved.
  * No state sample array is used to infer dense extrema. */
-export async function stateSeries(r:ExperimentResult,id:LaneId,axis:'ANGLE'|'RATE',extent:Extent,cancelled:()=>boolean=()=>false):Promise<Result<readonly PlotPoint[]>>{
+export async function stateSeries(r:RenderResult,id:LaneId,axis:'ANGLE'|'RATE',extent:Extent,cancelled:()=>boolean=()=>false):Promise<Result<readonly PlotPoint[]>>{
  try{
   const t=findTrace(r,id),start=extent[0],end=Math.min(extent[1],t.terminal.tS),k=axis==='ANGLE'?0:1;
   require(extent.every(Number.isFinite)&&start>=0&&extent[1]<=8&&extent[1]>=start,'Invalid display extent');
@@ -79,7 +92,7 @@ export async function stateSeries(r:ExperimentResult,id:LaneId,axis:'ANGLE'|'RAT
   require(out.size<=2000,'Display point cap');return ok(Object.freeze([...out.values()].sort((a,b)=>a.timeS-b.timeS).map(p=>point(p.timeS,radiansToDegrees(p.value),p.side,radiansToDegrees(p.uncertainty)))));
  }catch(e){return error(new Error('Extrema not resolved; display unavailable for this series/window: '+(e instanceof Error?e.message:'query failure')));}
 }
-export function heldSeries(r:ExperimentResult,id:LaneId,key:'rawNm'|'appliedNm'|'pNm'|'iNm'|'dNm'|'xIBeforeNm',extent:Extent):Result<readonly PlotPoint[]>{
+export function heldSeries(r:RenderResult,id:LaneId,key:'rawNm'|'appliedNm'|'pNm'|'iNm'|'dNm'|'xIBeforeNm',extent:Extent):Result<readonly PlotPoint[]>{
  try{const t=findTrace(r,id);require(extent.every(Number.isFinite)&&extent[0]>=0&&extent[1]<=8&&extent[1]>=extent[0],'Invalid extent');const out:PlotPoint[]=[];
   for(let offset=0;offset<t.counts.commandCount;offset+=100)for(const c of take(pageCommands(t,offset,100)).records){const a=Math.max(c.t0S,extent[0]),b=Math.min(c.t1S,extent[1]);if(b<=a)continue;out.push(point(a,c.transaction[key],'RIGHT_LIMIT'),point(b,c.transaction[key],'LEFT_LIMIT'));}
   require(out.length<=3200,'Held command point cap');return ok(Object.freeze(out));
@@ -88,14 +101,14 @@ export function heldSeries(r:ExperimentResult,id:LaneId,key:'rawNm'|'appliedNm'|
 
 
 /** Metadata-only projection: none of the four mutable numerical columns escape here. */
-export function evidenceMetadata(r:ExperimentResult){
+export function evidenceMetadata(r:RenderResult){
  const {lanes,...meta}=r;
  return Object.freeze({...meta,lanes:Object.freeze(lanes.map(({trace,...l})=>Object.freeze({...l,hasTrace:trace!==null,terminal:trace?.terminal??null,counts:trace?.counts??null,runId:trace?.header.runId??null})))});
 }
-export function eligibleSubsetLanes(r:ExperimentResult):readonly LaneId[]{
+export function eligibleSubsetLanes(r:RenderResult):readonly LaneId[]{
  return Object.freeze(r.lanes.filter(l=>l.trace&&l.executionStatus==='TERMINATED'&&(l.terminalReason==='HORIZON_REACHED'||l.terminalReason==='TILT_LIMIT')&&l.trace.terminal.tS>0).map(l=>l.laneId));
 }
-export function snapshotDescription(r:ExperimentResult,id:LaneId,time:number):Result<string>{
+export function snapshotDescription(r:RenderResult,id:LaneId,time:number):Result<string>{
  const q=snapshot(r,id,time);if(!q.ok)return q;
  const v=q.value,c=v.currentCommand?.transaction;
  return ok(id+', accepted time '+v.timeS+' seconds, angle '+v.thetaDeg+' degrees, angular rate '+v.omegaDegS+' degrees per second. '+(v.ended?'Terminal '+v.terminalReason+'. No current command or disturbance.':c?'Applied torque '+c.appliedNm+' newton metres, disturbance '+v.currentDisturbanceNm+' newton metres.':'Current command unavailable.'));

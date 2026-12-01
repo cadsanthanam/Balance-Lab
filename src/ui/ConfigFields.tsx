@@ -1,6 +1,6 @@
 /** Controlled raw text fields; only the session owner parses and commits values. */
 import type {FormEvent,ReactNode} from 'react';
-import type {Session,Event} from '../app/session.js';
+import type {RenderSession as Session,Event} from '../app/session.js';
 import {readiness} from '../app/session.js';
 import {LESSONS,lessonFor,LESSON_INTERPRETATION} from '../content/lessons.js';
 import type {ExperimentConfig,ExperimentId} from '../core/contracts.js';

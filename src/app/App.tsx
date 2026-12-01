@@ -1,8 +1,8 @@
 /** One application session, one worker owner. No solver or model loading in React. */
 import {Component,useCallback,useEffect,useLayoutEffect,useRef,useSyncExternalStore} from 'react';
 import type {ReactNode} from 'react';
-import {SessionController} from './session.js';
-import type {Event,Session} from './session.js';
+import {SessionController,restrictSession} from './session.js';
+import type {Event,RenderSession} from './session.js';
 import {Shell,routeTitle} from '../ui/Shell.js';
 import {Experiment} from '../views/Experiment.js';
 import {Controller} from '../views/Controller.js';
@@ -14,7 +14,7 @@ export class AppErrorBoundary extends Component<{children:ReactNode},{failed:boo
  static getDerivedStateFromError(){return {failed:true};}
  override render(){return this.state.failed?<main className="bl-container bl-main"><h1>Balance Lab — application issue</h1><p role="alert">The application could not render the current view. No new scientific result has been established by this error.</p><a href="#experiment" onClick={()=>this.setState({failed:false})}>Return to experiment</a><button type="button" onClick={()=>location.reload()}>Reload application</button><p>Reload discards unsaved local evidence.</p></main>:this.props.children;}
 }
-function Confirm({session,dispatch}:{session:Session;dispatch:(e:Event)=>void}){
+function Confirm({session,dispatch}:{session:RenderSession;dispatch:(e:Event)=>void}){
  const dialog=useRef<HTMLDialogElement>(null),cancel=useRef<HTMLButtonElement>(null),invoker=useRef<HTMLElement|null>(null);
  const c=session.confirmation;
  useLayoutEffect(()=>{
@@ -36,7 +36,7 @@ const views={'#experiment':Experiment,'#controller':Controller,'#analysis':Analy
 export function App({controller,version}:{controller:SessionController;version:string}){
  const subscribe=useCallback((notify:()=>void)=>controller.subscribe(notify),[controller]);
  const get=useCallback(()=>controller.state,[controller]);
- const s=useSyncExternalStore(subscribe,get,get);
+ const s=restrictSession(useSyncExternalStore(subscribe,get,get));
  const dispatch=useCallback((e:Event)=>controller.dispatch(e),[controller]);
  useEffect(()=>{
   const route=()=>{

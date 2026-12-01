@@ -1,5 +1,5 @@
 /** BL06 R006 / §13.2. All edits go through session transactions. */
-import type {Session,Event} from '../app/session.js';
+import type {RenderSession as Session,Event} from '../app/session.js';
 import type {LaneConfig,GainSpec,ComparisonFactor,PublicGainSourceId,AntiWindup} from '../core/contracts.js';
 import {PUBLIC_GAIN_SOURCE_IDS,ANTI_WINDUP_MODES} from '../core/contracts.js';
 import {SOURCE_LABELS,AW_LABELS} from '../content/lessons.js';

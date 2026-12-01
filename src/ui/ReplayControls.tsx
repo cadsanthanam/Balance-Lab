@@ -1,6 +1,6 @@
 /** Exact cursor controls. Only session replay reducer advances time. */
 import {useState} from 'react';
-import type {Session,Event} from '../app/session.js';
+import type {RenderSession as Session,Event} from '../app/session.js';
 import type {Speed} from '../app/replay.js';
 export function ReplayControls({session:s,dispatch,now}:{session:Session;dispatch:(e:Event)=>void;now:()=>number}){
  const r=s.replay;

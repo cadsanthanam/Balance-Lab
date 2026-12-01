@@ -161,3 +161,17 @@ describe('Wave 8C scientific screen and evidence presentation',()=>{
   expect((await extractGeneratedSummary(new ArrayBuffer(22))).ok).toBe(false);
  });
 });
+
+
+import {restrictResult,revokeResult} from '../../src/app/viewQueries.js';
+import {restrictSession} from '../../src/app/session.js';
+describe('Wave 8D render ownership',()=>{
+ it('no trace buffers cross the presentation boundary and released handles cannot query',async()=>{
+  const s=await session(),original=s.committed!.result,rendered=restrictSession(s),r=rendered.committed!.result;
+  expect(r).not.toBe(original);expect(restrictResult(original)).toBe(r);
+  const t=r.lanes[0]!.trace!;for(const k of ['states','segments','commandNumbers','commandFlags'])expect(k in t).toBe(false);
+  expect(get(snapshot(r,'lane-1',0)).state).toEqual(get(snapshot(original,'lane-1',0)).state);
+  expect(get(commandPage(r,'lane-1',0)).records.length).toBe(100);
+  revokeResult(original);expect(snapshot(r,'lane-1',0).ok).toBe(false);
+ },180000);
+});

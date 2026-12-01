@@ -1,6 +1,6 @@
 /** BL06 §16.2: bounded stored rows, not reconstructed display samples. */
 import {useState} from 'react';
-import type {Session,Event} from '../app/session.js';
+import type {RenderSession as Session,Event} from '../app/session.js';
 import {statePage,commandPage,pageAtTime} from '../app/viewQueries.js';
 import {parseDecimal} from '../app/replay.js';
 import {radiansToDegrees} from '../core/units.js';

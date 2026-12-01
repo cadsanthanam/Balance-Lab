@@ -10,9 +10,9 @@ import {runHash,sourceIdentity,ZIP_BYTE_LIMIT} from '../workers/protocol.js';
 import type {ClientBinding,WorkerClient,ClientEvents} from './workerClient.js';
 import {parseDecimal,resetReplay,replayReduce} from './replay.js';
 import type {Replay,ReplayEvent} from './replay.js';
-import {FIT,zoom} from './viewQueries.js';
+import {FIT,zoom,restrictResult,revokeResult} from './viewQueries.js';
 import {extractGeneratedSummary} from '../evidence/package.js';
-import type {Extent} from './viewQueries.js';
+import type {Extent,RenderResult} from './viewQueries.js';
 type RawField=Readonly<{raw:string;lastValidSI:number;error:string|null;edited:boolean;disabled?:boolean}>;
 type Fields=Readonly<Record<string,RawField>>;
 type Issue=Readonly<{field:string|null;detail:string}>;
@@ -87,6 +87,12 @@ type Presentation=Readonly<{route:Route;lane:LaneId;window:WindowId;visible:read
 type Download=Readonly<{format:'ZIP'|'CSV';status:'NONE'|'BUILDING'|'AVAILABLE'|'DELIVERED_TO_BROWSER'|'FAILED'|'CANCELLED';identity:string|null;bytes:ArrayBuffer|null;filename:string|null;sha256:string|null}>;
 type Confirmation=Readonly<{kind:'DRAFT'|'CLEAR'|'OPEN';draft:Draft|null;target:'COMMITTED'|'PENDING'|'ALL'|null}>;
 export type Session=Readonly<{build:ClientBinding;mlAvailable:boolean;draft:Draft;preview:Preview;active:Active|null;pendingRun:Capture|null;committed:Evidence|null;pending:Pending|null;presentation:Presentation;replay:Replay;download:Download;confirmation:Confirmation|null;sequence:number;notice:string|null;focusField:string|null}>;
+type RenderEvidence=Omit<Evidence,'result'>&Readonly<{result:RenderResult}>;
+export type RenderSession=Omit<Session,'committed'|'pending'|'active'>&Readonly<{committed:RenderEvidence|null;pending:(Omit<Pending,'evidence'>&Readonly<{evidence:RenderEvidence|null}>)|null;active:(Omit<Active,'source'>&Readonly<{source:RenderResult|null}>)|null}>;
+export function restrictSession(s:Session):RenderSession{
+ const evidence=(e:Evidence|null):RenderEvidence|null=>e?Object.freeze({...e,result:restrictResult(e.result)}):null;
+ return Object.freeze({...s,committed:evidence(s.committed),pending:s.pending?Object.freeze({...s.pending,evidence:evidence(s.pending.evidence)}):null,active:s.active?Object.freeze({...s.active,source:s.active.source?restrictResult(s.active.source):null}):null});
+}
 const noPreview=(revision:number,status:Preview['status']='NONE',detail:string|null=null):Preview=>({status,revision,requestHash:null,data:null,detail});
 const noDownload:Download=freeze({format:'ZIP',status:'NONE',identity:null,bytes:null,filename:null,sha256:null});
 const initialPresentation=(r:ExperimentResult|null,route:Route='#experiment',subset:ComparisonView|null=null):Presentation=>({route,lane:r?.lanes.find(l=>l.trace)?.laneId??r?.lanes[0]?.laneId??'lane-1',window:'F',visible:r?.lanes.map(l=>l.laneId)??[],extent:FIT,stateOffset:0,commandOffset:0,subset,expanded:[]});
@@ -97,14 +103,14 @@ export function initSession(build:ClientBinding,mlAvailable=false):Session{
 function capture(s:Session,c:ExperimentConfig,reproduce=false):Capture{
  const binding=freeze({config:c,...s.build});return freeze({binding,requestHash:take(runHash(binding)),revision:s.draft.revision,reproduce,expectedReproduction:reproduce?s.committed?.result.reproductionHash??null:null});
 }
-export function settingsDiffer(s:Session):boolean{return !!s.committed&&(!s.draft.canonical||!sameConfig(s.committed.result.config,s.draft.canonical));}
-export function readiness(s:Session):Issue|null{
+export function settingsDiffer(s:RenderSession):boolean{return !!s.committed&&(!s.draft.canonical||!sameConfig(s.committed.result.config,s.draft.canonical));}
+export function readiness(s:RenderSession):Issue|null{
  if(s.draft.issues.length)return s.draft.issues[0]!;
  if(!s.draft.canonical)return {field:null,detail:'Invalid draft'};
  const i=s.draft.canonical.lanes.findIndex(l=>l.gainSpec.sourceId==='BL.GAIN.ML.1');
  return i>=0&&!s.mlAvailable?{field:'/lanes/'+i+'/gainSpec/sourceId',detail:'No approved learned artifact; select an explicit compatible source'}:null;
 }
-export function headerStatus(s:Session):string{
+export function headerStatus(s:RenderSession):string{
  if(s.active&&s.active.kind!=='PREVIEW')return s.active.phase;
  if(readiness(s))return 'INVALID';
  return s.committed?(s.committed.diagnostic?'INCOMPLETE':'RESULTS'):s.pending&&s.pending.kind!=='IMPORT'?'INCOMPLETE':'READY';
@@ -339,7 +345,7 @@ export class SessionController{
   if(eligible){const revision=s.draft.revision;this.timerRevision=revision;this.timer=setTimeout(()=>{this.timer=null;this.timerRevision=null;this.dispatch({type:'PREVIEW_DUE',revision});},200);}
  }
  private effect(e:Effect){
-  if(e.type==='RELEASE'){this.client.release(e.value);return;}
+  if(e.type==='RELEASE'){if(!(e.value instanceof ArrayBuffer))revokeResult(e.value);this.client.release(e.value);return;}
   if(e.type==='CANCEL'){this.client.cancel();return;}
   const a=e.active,token=a.token,events:ClientEvents={progress:progress=>this.dispatch({type:'PROGRESS',token,progress}),preflight:data=>this.dispatch({type:'PREFLIGHT',token,data})};
   const readImport=async():Promise<Result<WorkerOutput>>=>{
@@ -366,5 +372,5 @@ export class SessionController{
   }catch(error){this.dispatch({type:'TERMINAL',token,response:{ok:false,code:'ENGINE_FAULT',field:null,detail:String(error)}});}};
   void perform();
  }
- dispose(){this.closed=true;if(this.timer!==null)clearTimeout(this.timer);this.timer=null;this.listeners.clear();this.client.dispose();this.current=initSession(this.current.build,this.current.mlAvailable);}
+ dispose(){this.closed=true;if(this.timer!==null)clearTimeout(this.timer);this.timer=null;this.listeners.clear();if(this.current.committed)revokeResult(this.current.committed.result);if(this.current.pending?.evidence)revokeResult(this.current.pending.evidence.result);this.client.dispose();this.current=initSession(this.current.build,this.current.mlAvailable);}
 }
