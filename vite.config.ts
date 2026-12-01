@@ -20,6 +20,11 @@ export default defineConfig(({mode})=>{
  const b=JSON.parse(text) as {engineBuildId:string;artifactManifestSha256:string;baselineManifestSha256:string;fixedArtifactText:string};
  if(![b.engineBuildId,b.artifactManifestSha256,b.baselineManifestSha256].every(isSha256)||typeof b.fixedArtifactText!=='string'||!validateFixedDesign(new TextEncoder().encode(b.fixedArtifactText)).ok)throw Error('Invalid candidate binding');
  const config:UserConfig={base:'./',define:{__BL_CLIENT_BINDING__:JSON.stringify({engineBuildId:b.engineBuildId,artifactManifestSha256:b.artifactManifestSha256,version:'Wave 9 candidate · '+b.engineBuildId.slice(0,12)}),__BL_WORKER_BINDING__:JSON.stringify(b)},build:{target:'es2022',sourcemap:false,outDir:'dist',emptyOutDir:true},esbuild:{jsx:'automatic'},worker:{format:'iife'}};
- if(offline){config.plugins=[inlineWorker()];config.build={...config.build,outDir:'evidence/wave9-offline/intermediate',modulePreload:false,cssCodeSplit:false,lib:{entry:'src/main.tsx',name:'BalanceLab',formats:['iife'],fileName:()=> 'balance-lab.js',cssFileName:'balance-lab'},rollupOptions:{output:{inlineDynamicImports:true}}};}
+ if(offline){
+  // Vite library mode deliberately leaves NODE_ENV references for consumers.
+  // The standalone browser has no Node process; compile the dependency branches
+  // to production at build time, without introducing a runtime global or CSP bypass.
+  config.define={...config.define,'process.env.NODE_ENV':JSON.stringify('production')};
+  config.plugins=[inlineWorker()];config.build={...config.build,outDir:'evidence/wave9-offline/intermediate',modulePreload:false,cssCodeSplit:false,lib:{entry:'src/main.tsx',name:'BalanceLab',formats:['iife'],fileName:()=> 'balance-lab.js',cssFileName:'balance-lab'},rollupOptions:{output:{inlineDynamicImports:true}}};}
  return config;
 });
