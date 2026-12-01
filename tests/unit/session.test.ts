@@ -118,13 +118,13 @@ import {Shell,Workspace,ROUTES,routeTitle} from '../../src/ui/Shell.js';
 import {ConfigFields} from '../../src/ui/ConfigFields.js';
 import {SessionStatus,LaneStatus,displayNumber,localLabel,timingLabel,physicalLabel} from '../../src/ui/Status.js';
 import {LESSONS,lessonFor,FDP_QUICK_PATH,SOURCE_LABELS} from '../../src/content/lessons.js';
-const render=(s:Session)=>renderToStaticMarkup(createElement(Shell,{session:s,version:'Candidate',children:createElement(Workspace,{configuration:createElement(ConfigFields,{session:s,dispatch:()=>{},now:()=>0}),children:createElement(SessionStatus,{session:s})})}));
+const render=(s:Session)=>renderToStaticMarkup(createElement(Shell,{session:s,version:'Candidate',onCancel:()=>{},children:createElement(Workspace,{configuration:createElement(ConfigFields,{session:s,dispatch:()=>{},now:()=>0}),children:createElement(SessionStatus,{session:s})})}));
 describe('Wave 8A rendered shell and configuration components',()=>{
  it('four shared routes, single main and H1, skip link before navigation, active route',()=>{
   for(const [route,title] of ROUTES){
    const s=dispatch(initSession(build),{type:'ROUTE',route,now:0}),html=render(s);
    expect(routeTitle(route)).toBe(title);
-   expect(html.match(/<h1>/g)?.length).toBe(1);
+   expect(html.match(/<h1(?:\s[^>]*)?>/g)?.length).toBe(1);
    expect(html.match(/<main /g)?.length).toBe(1);
    expect(html.indexOf('Skip to main content')).toBeLessThan(html.indexOf('<nav'));
    expect(html).toContain('href="'+route+'" aria-current="page"');

@@ -46,8 +46,8 @@ export function LaneStatus({lane,timeS}:{lane:Pick<LaneResult,'preflight'|'execu
       <dt>Continuous local analysis</dt><dd>{localLabel(lane.stability?.continuous.status)}</dd>
       <dt>Discrete local analysis</dt><dd>{localLabel(lane.stability?.discrete.status)}</dd>
       <dt>Metric analysis</dt><dd>{{COMPLETE:'Complete',INCOMPLETE:'Incomplete',NOT_RUN:'Not run',NOT_APPLICABLE:'Not applicable'}[lane.analysisStatus]}</dd>
-      <dt>Initial settling</dt><dd>{timingLabel(lane.initialSettling)}</dd>
-      <dt>Recovery</dt><dd>{timingLabel(lane.recovery)}</dd>
+      <dt>Initial settling</dt><dd>{timingLabel(lane.initialSettling)}{lane.initialSettling?.window&&<small> · {lane.initialSettling.window.startS}–{lane.initialSettling.window.endS} s</small>}{lane.initialSettling?.diagnostic&&<small> · {lane.initialSettling.diagnostic}</small>}</dd>
+      <dt>Recovery</dt><dd>{timingLabel(lane.recovery)}{lane.recovery?.window&&<small> · {lane.recovery.window.startS}–{lane.recovery.window.endS} s</small>}{lane.recovery?.diagnostic&&<small> · {lane.recovery.diagnostic}</small>}</dd>
     </dl>
     {lane.preflight.status==='REJECTED'&&<p className="bl-error">{lane.preflight.detail??'Controller not admitted.'} Check controller settings and artifact availability.</p>}
     {lane.executionDiagnostic&&<p className="bl-small">{lane.executionDiagnostic}</p>}

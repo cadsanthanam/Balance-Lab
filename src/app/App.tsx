@@ -3,6 +3,7 @@ import {Component,useCallback,useEffect,useLayoutEffect,useRef,useSyncExternalSt
 import type {ReactNode} from 'react';
 import {SessionController,restrictSession} from './session.js';
 import type {Event,RenderSession} from './session.js';
+import {snapshot} from './viewQueries.js';
 import {Shell,routeTitle} from '../ui/Shell.js';
 import {Experiment} from '../views/Experiment.js';
 import {Controller} from '../views/Controller.js';
@@ -59,6 +60,7 @@ export function App({controller,version}:{controller:SessionController;version:s
   const frame=(wall:number)=>{if(stopped)return;dispatch({type:'REPLAY',event:{type:'FRAME',identity,now:wall}});if(!stopped&&controller.state.replay.status==='PLAYING'&&controller.state.replay.identity===identity)id=requestAnimationFrame(frame);};
   id=requestAnimationFrame(frame);return ()=>{stopped=true;cancelAnimationFrame(id);};
  },[s.replay.status,s.replay.identity,controller,dispatch]);
+ useEffect(()=>{const r=s.committed?.result;if(!r||s.replay.status!=='PLAYING')return;for(const l of r.lanes)if(l.trace){const q=snapshot(r,l.laneId,s.replay.cursorS);if(!q.ok){dispatch({type:'REPLAY',event:{type:'QUERY_ERROR',detail:q.detail}});break;}}},[s.committed?.result,s.replay.status,s.replay.cursorS,dispatch]);
  const View=views[s.presentation.route];
  return <Shell session={s} version={version} onCancel={()=>dispatch({type:'CANCEL'})}><View session={s} dispatch={dispatch} now={now}/><Confirm session={s} dispatch={dispatch}/></Shell>;
 }

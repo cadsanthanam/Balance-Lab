@@ -77,6 +77,7 @@ describe('Wave 8B geometry and read-only presentation',()=>{
  },180000);
  it('source encodings and no silent learned replacement',()=>{
   expect(laneStyle('BL.GAIN.NOMINAL.1','lane-1')).toEqual(['#195A9A','']);expect(laneStyle('BL.GAIN.ML.1','lane-4')[1]).toBe('2 4');
+  const aw=['lane-1','lane-2','lane-3'] as const;expect(new Set(aw.map(id=>JSON.stringify(laneStyle('BL.GAIN.SCHEDULED.1',id,'ANTI_WINDUP')))).size).toBe(3);expect(METRIC_LABELS.band_time_fraction).toContain('angle and rate');
   const s=initSession(build),html=render(createElement(LaneSettings,{session:s,dispatch:()=>{}}));
   expect(html).toContain('ML-assisted PID (unavailable)');expect(html).toContain('Draft preview');expect(html).toContain('Fixed PID — minimax design');expect(html).not.toContain('Simple regression');
  });
@@ -136,7 +137,7 @@ describe('Wave 8C scientific screen and evidence presentation',()=>{
   expect(render(createElement(Results,props(edited)))).toContain('Showing previous experiment. Edited settings have not been executed.');
  },180000);
  it('unavailable learned model has no invented gain or qualification score',()=>{
-  const html=render(createElement(ModelCard,{session:initSession(build)}));expect(html).toContain('No approved learned model');expect(html).toContain('371 learned parameters');expect(html).toContain('No learned inference result');expect(html).toContain('unavailable for approved production inference');
+  const html=render(createElement(ModelCard,{session:initSession(build)}));expect(html).toContain('No approved learned model');expect(html).toContain('371 trainable parameters');expect(html).toContain('No learned inference result');expect(html).toContain('unavailable for approved production inference');
   expect(Object.keys(LESSON_INTERPRETATION).length).toBe(7);
  });
  it('four views render without fake traces or current commands before Run',()=>{

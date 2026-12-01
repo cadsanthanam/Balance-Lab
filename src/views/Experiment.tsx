@@ -1,5 +1,5 @@
 /** BL06 §11: experiment composition, shared session only. */
-import {useState,useEffect} from 'react';
+import {useState} from 'react';
 import {Workspace} from '../ui/Shell.js';
 import {ConfigFields} from '../ui/ConfigFields.js';
 import {LaneSettings} from '../ui/LaneSettings.js';
@@ -11,7 +11,7 @@ import {Results,SettingsStrip} from '../ui/Results.js';
 import type {ViewProps} from '../ui/Results.js';
 import {EvidenceActions} from '../ui/EvidenceActions.js';
 import {lessonFor} from '../content/lessons.js';
-import {snapshotDescription,snapshot} from '../app/viewQueries.js';
+import {snapshotDescription} from '../app/viewQueries.js';
 import type {LaneId} from '../core/contracts.js';
 export function Experiment(props:ViewProps){
  const {session:s,dispatch}=props,r=s.committed?.result;
@@ -28,10 +28,6 @@ export function Experiment(props:ViewProps){
 export function Apparatus({session:s,dispatch}:ViewProps){
  const r=s.committed?.result,[announcement,setAnnouncement]=useState('');
  const cursor=s.replay.cursorS,id=s.presentation.lane;
- useEffect(()=>{
-  if(!r||s.replay.status!=='PLAYING')return;
-  for(const l of r.lanes)if(l.trace){const q=snapshot(r,l.laneId,cursor);if(!q.ok){dispatch({type:'REPLAY',event:{type:'QUERY_ERROR',detail:q.detail}});break;}}
- },[r,cursor,s.replay.status,dispatch]);
  if(!r)return null;
  return <section className="bl-panel bl-stack"><h2>Accepted trajectory · {r.config.experimentId}</h2><div className="bl-field"><label htmlFor="bl-apparatus-lane">Selected lane</label><select id="bl-apparatus-lane" value={id} onChange={e=>{setAnnouncement('');dispatch({type:'SELECT_LANE',lane:e.currentTarget.value as LaneId});}}>{r.config.lanes.map(l=><option key={l.laneId}>{l.laneId}</option>)}</select></div>
  <div className="bl-lanes" data-count={r.lanes.length}>{r.lanes.map(l=><Pendulum key={l.laneId} result={r} laneId={l.laneId} cursorS={cursor}/>)}</div>

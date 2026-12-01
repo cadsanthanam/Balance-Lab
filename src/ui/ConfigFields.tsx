@@ -23,7 +23,7 @@ export function Field({session,dispatch,path,label,unit,range,help}:{session:Ses
   return <div className="bl-field">
     <label htmlFor={id}>{label} ({unit})</label>
     <input id={id} name={path} type="text" inputMode="decimal" autoComplete="off" spellCheck={false} value={field.raw} disabled={field.disabled===true} aria-invalid={field.error!==null} aria-describedby={id+'-help'+(field.error?' '+id+'-error':'')} onChange={e=>dispatch({type:'EDIT',path,raw:e.currentTarget.value})}/>
-    {slider&&<><input type="range" aria-label={label+' slider'} aria-describedby={id+'-help'} min={slider[0]} max={slider[1]} step={slider[2]} value={tick} disabled={!!field.error||field.disabled===true} onChange={e=>dispatch({type:'EDIT',path,raw:String(Number(e.currentTarget.value)/slider[3])})}/>{!field.error&&Math.abs(tick/slider[3]-value)>1e-12&&<span className="bl-help">Slider approximates exact entry</span>}</>}
+    {slider&&<><input type="range" aria-label={label+' slider'} aria-valuetext={String(tick/slider[3])+' '+unit} aria-describedby={id+'-help'} min={slider[0]} max={slider[1]} step={slider[2]} value={tick} disabled={!!field.error||field.disabled===true} onChange={e=>dispatch({type:'EDIT',path,raw:String(Number(e.currentTarget.value)/slider[3])})}/>{!field.error&&Math.abs(tick/slider[3]-value)>1e-12&&<span className="bl-help">Slider approximates exact entry</span>}</>}
     <p id={id+'-help'} className="bl-help">Range: {range} {unit}. {help}</p>
     {field.error&&<p id={id+'-error'} className="bl-error">{field.error}</p>}
   </div>;

@@ -59,7 +59,7 @@ th, td { border-bottom: 1px solid var(--bl-border); padding: 8px; text-align: st
 @media (max-width: 1199px) {
   .bl-workspace { grid-template-columns: minmax(0,1fr); }
   .bl-container { width: min(1600px, calc(100% - 32px)); }
-  .bl-lanes { grid-template-columns: repeat(min(var(--bl-lane-count,4),2),minmax(0,1fr)); }
+  .bl-lanes { grid-template-columns: repeat(2,minmax(0,1fr)); }
 }
 @media (max-width: 767px) {
   .bl-container { width: calc(100% - 24px); }
@@ -113,3 +113,10 @@ dialog::backdrop { background:rgba(23,40,58,.45); }
 .bl-field input[type='range'] { padding-inline:0; accent-color:var(--bl-accent); }
 button.bl-primary:disabled { background:var(--bl-surface); color:var(--bl-muted); border:1px dashed var(--bl-control); }
 .bl-status button { margin-inline-start:8px; }
+
+@media (min-width:768px) and (max-width:1199px) { .bl-lanes[data-count='1'] { grid-template-columns:minmax(0,1fr); } }
+.bl-metric-table td, .bl-data-table td, .bl-pole-table td { text-align:end; }
+.bl-pole-table td { min-width:0; overflow-wrap:anywhere; }
+
+.bl-chart-wrap { position:relative; min-width:0; }
+.bl-chart-cursor { position:absolute; top:20px; bottom:46px; width:1px; background:#17283A; pointer-events:none; }

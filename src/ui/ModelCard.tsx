@@ -17,7 +17,7 @@ export function ModelCard({session:s,context='DRAFT'}:{session:Session;context?:
  <p>Domain: 0–0.8 kg, 0.30–0.60 m; learned target at 5 ms. For exactly zero payload, the feature height is canonicalized to 0.45 m while physical height remains unchanged. This exact-zero rule need not yield a continuous prediction across the boundary.</p>
  <h3>Network and normalization</h3><svg viewBox="0 0 320 100" width="100%" role="img" aria-label="Schematic network: two inputs, two hidden layers of sixteen tanh units each, three linear outputs">
  {['2 inputs','16 tanh','16 tanh','3 linear'].map((v,i)=><g key={v}><rect x={5+i*80} y="25" width="70" height="40" rx="4" fill="none" stroke="currentColor"/><text x={40+i*80} y="49" textAnchor="middle" fontSize="11" fill="currentColor">{v}</text>{i<3&&<path d={'M '+(75+i*80)+' 45 h 10'} stroke="currentColor"/>}</g>)}</svg>
- <p>Schematic, not all nodes shown. Architecture 2–16–16–3, 371 learned parameters. Standardization is fitted to training data only; hidden activation tanh, linear output with inverse output scaling.</p>
+ <p>Schematic, not all nodes shown. Architecture 2–16–16–3, 371 trainable parameters. Standardization is fitted to training data only; hidden activation tanh, linear output with inverse output scaling.</p>
  <h3>Actual inference and target</h3>
  {reports.length?reports.map((p,i)=><Inference key={i} report={p}/>):<p>No learned inference result in this context.</p>}
  <p>Target: BL.GAIN.ZOH_PP.1 v1.0.0; feature profile: BL.FEATURE.MASS_HEIGHT.1 v1.0.0. The training labels are synthetic analytical gains, not hardware measurements.</p>
