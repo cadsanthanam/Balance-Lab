@@ -19,7 +19,7 @@ const get=<T>(r:Result<T>):T=>{if(!r.ok)throw Error(r.detail);return r.value;};
 const dispatch=(s:Session,e:Event)=>reduceSession(s,e).state;
 const base=get(makePreset('EXP-07'));
 const config=get(commitDraft({...base,theta0Rad:0,disturbanceNm:0,lanes:[{laneId:'lane-1',gainSpec:{sourceId:'BL.GAIN.SCHEDULED.1'},antiWindup:'CONDITIONAL'}]}));
-function prepared(c:ExperimentConfig=config){return {...initSession(build),draft:draftFrom(c),preview:{status:'PENDING' as const,revision:0,requestHash:null,data:null,detail:null}};}
+function prepared(c:ExperimentConfig=config):Session{return {...initSession(build),draft:draftFrom(c),preview:{status:'PENDING' as const,revision:0,requestHash:null,data:null,detail:null}};}
 const bind=(c:ExperimentConfig=config):RunBinding=>({...build,config:c});
 const msg=(type:'RESULT'|'CANCELLED',r:ExperimentResult):WorkerOutput=>({protocolVersion:'1.0.0',workerGeneration:1,requestId:r.requestId,requestHash:r.requestHash,type,payload:{result:r}});
 let actual:ExperimentResult|null=null;
