@@ -1,5 +1,5 @@
 /** BL06 R010: bounded display series, actual held intervals and exact shared cursor. */
-import {useEffect,useState,useId} from 'react';
+import {useEffect,useState,useId,useMemo} from 'react';
 import type {Session,Event} from '../app/session.js';
 import type {ExperimentResult,LaneId,PublicGainSourceId,Result} from '../core/contracts.js';
 import {heldSeries,stateSeries,snapshot} from '../app/viewQueries.js';
@@ -38,18 +38,19 @@ export function Plots({session:s,dispatch}:{session:Session;dispatch:(e:Event)=>
  const r=s.committed?.result??null,extent=s.presentation.extent,visible=s.presentation.visible;
  const [data,setData]=useState<Readonly<{result:ExperimentResult;extent:Extent;rows:readonly StateData[]}>|null>(null);
  // Recompute only on committed identity or horizontal extent change, never on replay frames.
- const start=extent[0],end=extent[1];
+ const start=extent[0],end=extent[1],id=s.presentation.lane;
+ const heldData=useMemo(()=>{const keys=['rawNm','appliedNm','pNm','iNm','dNm','xIBeforeNm'] as const;return keys.map(key=>({key,value:r?heldSeries(r,id,key,[start,end]):null}));},[r,id,start,end]);
  useEffect(()=>{let stopped=false;if(!r)return;
   const work=async()=>{const rows:StateData[]=[];for(const l of r.lanes){if(stopped)return;if(!l.trace)continue;const angle=await stateSeries(r,l.laneId,'ANGLE',[start,end],()=>stopped);if(stopped)return;const rate=await stateSeries(r,l.laneId,'RATE',[start,end],()=>stopped);rows.push({id:l.laneId,angle,rate});}if(!stopped)setData({result:r,extent:[start,end],rows});};void work();return()=>{stopped=true;};
  },[r,start,end]);
  if(!r)return <p>No valid trajectory available.</p>;
- const ready=data?.result===r&&data.extent[0]===start&&data.extent[1]===end,rows=ready?data.rows:[],id=s.presentation.lane;
+ const ready=data!==null&&data.result===r&&data.extent[0]===start&&data.extent[1]===end,rows=ready&&data?data.rows:[];
  const seek=(t:number)=>{if(s.replay.endS!==null&&t<=s.replay.endS)dispatch({type:'REPLAY',event:{type:'SEEK',timeS:t}});};
  const laneSeries=(axis:'angle'|'rate'):Series[]=>rows.flatMap(row=>{const l=r.config.lanes.find(l=>l.laneId===row.id),v=row[axis];if(!l||!visible.includes(row.id)||!v.ok)return [];const [color,dash]=laneStyle(l.gainSpec.sourceId,row.id);return [{label:row.id+' · '+SOURCE_LABELS[l.gainSpec.sourceId],color,dash,points:v.value}];});
- const errors=(axis:'angle'|'rate')=>rows.flatMap(row=>visible.includes(row.id)&&!row[axis].ok?[row.id+': '+(row[axis] as Extract<Result<never>,{ok:false}>).detail]:[]);
+ const errors=(axis:'angle'|'rate')=>rows.flatMap(row=>{const v=row[axis];return visible.includes(row.id)&&!v.ok?[row.id+': '+v.detail]:[];});
  const term=r.lanes.flatMap(l=>l.trace?[{timeS:l.trace.terminal.tS,label:l.laneId}]:[]);
  const common={extent,cursor:s.replay.cursorS,disturbance:r.config.disturbanceNm,seek,terminals:term};
- const held=(keys:readonly ('rawNm'|'appliedNm'|'pNm'|'iNm'|'dNm'|'xIBeforeNm')[]):Series[]=>keys.flatMap((key,i)=>{const v=heldSeries(r,id,key,extent);return v.ok?[{label:({rawNm:'Raw',appliedNm:'Applied',pNm:'P',iNm:'I',dNm:'D',xIBeforeNm:'Integral state'})[key],color:['#195A9A','#96520B','#06766B'][i%3]!,dash:['','6 3','8 3 2 3'][i%3]!,points:v.value}]:[];});
+ const held=(keys:readonly ('rawNm'|'appliedNm'|'pNm'|'iNm'|'dNm'|'xIBeforeNm')[]):Series[]=>keys.flatMap((key,i)=>{const v=heldData.find(x=>x.key===key)?.value;return v?.ok?[{label:({rawNm:'Raw',appliedNm:'Applied',pNm:'P',iNm:'I',dNm:'D',xIBeforeNm:'Integral state'})[key],color:['#195A9A','#96520B','#06766B'][i%3]!,dash:['','6 3','8 3 2 3'][i%3]!,points:v.value}]:[];});
  const q=snapshot(r,id,s.replay.cursorS);
  return <section className="bl-stack" aria-label="Time history plots"><h2>Time histories</h2><div className="bl-actions">{(['FIT','DETAIL','LEFT','RIGHT'] as const).map(a=><button key={a} type="button" onClick={()=>dispatch({type:'ZOOM',action:a})}>{{FIT:'Fit / reset',DETAIL:'1 s detail',LEFT:'Pan left',RIGHT:'Pan right'}[a]}</button>)}</div>
  <div className="bl-actions">{r.config.lanes.map(l=><button type="button" key={l.laneId} aria-pressed={visible.includes(l.laneId)} onClick={()=>dispatch({type:'LEGEND',lane:l.laneId})}>{l.laneId} · {SOURCE_LABELS[l.gainSpec.sourceId]}</button>)}<button type="button" onClick={()=>dispatch({type:'LEGEND',lane:null})}>Show all</button></div>

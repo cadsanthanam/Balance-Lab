@@ -76,3 +76,9 @@ th, td { border-bottom: 1px solid var(--bl-border); padding: 8px; text-align: st
   button, input, select, textarea, .bl-nav a[aria-current="page"] { border: 1px solid ButtonText; }
   .bl-notice, .bl-panel { border: 1px solid CanvasText; }
 }
+
+.bl-pole-grid { grid-template-columns: repeat(2,minmax(0,1fr)); }
+fieldset.bl-panel { margin: 0; min-inline-size: 0; }
+.bl-panel svg { display: block; max-width: 100%; height: auto; }
+.bl-actions span svg { display: inline-block; vertical-align: middle; }
+@media (max-width: 767px) { .bl-pole-grid { grid-template-columns: minmax(0,1fr); } }

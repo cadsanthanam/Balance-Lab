@@ -39,7 +39,7 @@ function withValue(c:ExperimentConfig,path:string,v:number):ExperimentConfig{
  const parts=path.split('/'),i=Number(parts[2]),l=c.lanes[i]!;
  const g=l.gainSpec;
  const gainSpec=g.sourceId==='BL.GAIN.MANUAL.1'?{...g,gains:{...g.gains,[parts[5]!]:v}}:g.sourceId==='BL.GAIN.CONTINUOUS.1'?{...g,[parts[4]!]:v}:g;
- return {...c,lanes:c.lanes.map((x,j)=>j===i?{...l,gainSpec}:x)};
+ return {...c,lanes:c.lanes.map((x,j)=>j===i||c.comparisonFactor==='ANTI_WINDUP'?{...x,gainSpec}:x)};
 }
 function fieldsFor(c:ExperimentConfig):Fields{return freeze(Object.fromEntries(specs(c).map(s=>[s.path,{raw:String(s.angle?radiansToDegrees(s.value):s.value),lastValidSI:s.value,error:null,edited:false}])));}
 function validate(template:ExperimentConfig,fields:Fields,revision:number,lastValid:ExperimentConfig|null):Draft{
@@ -57,7 +57,8 @@ export function editField(d:Draft,path:string,raw:string):Draft{
  const n=parseDecimal(raw,s.min,s.max),value=n.ok?s.angle?degreesToRadians(n.value):n.value:old.lastValidSI;
  const error=n.ok?null:n.detail;
  if(raw===old.raw&&error===old.error&&value===old.lastValidSI)return d;
- const fields={...d.fields,[path]:{raw,lastValidSI:value,error,edited:true}};
+ const fields:Record<string,RawField>={...d.fields,[path]:{raw,lastValidSI:value,error,edited:true}};
+ if(d.template.comparisonFactor==='ANTI_WINDUP'&&path.startsWith('/lanes/'))for(const [i] of d.template.lanes.entries())fields[path.replace(/^\/lanes\/\d+\//,'/lanes/'+i+'/')]={raw,lastValidSI:value,error,edited:true};
  const template=n.ok?withValue(d.template,path,value):d.template;
  const changed=error!==old.error||value!==old.lastValidSI||error!==null&&raw!==old.raw;
  return validate(template,fields,d.revision+(changed?1:0),d.lastValid);
@@ -192,7 +193,8 @@ export function reduceSession(s:Session,e:Event):Transition{
   case 'PRESET':if(!n.confirmation){const p=makePreset(e.id);if(p.ok)replaceDraft(draftFrom(p.value,n.draft.revision+1));else notice(p.detail);}break;
   case 'USE_AS_DRAFT':if(!n.confirmation&&n.committed){const c=validateExperimentConfig(n.committed.result.config);if(c.ok)replaceDraft(draftFrom(c.value,n.draft.revision+1));else notice(c.detail);}break;
   case 'LANES':if(!n.confirmation&&e.lanes.length>=1&&e.lanes.length<=4&&e.lanes.every(l=>PUBLIC_GAIN_SOURCE_IDS.includes(l.gainSpec.sourceId)&&ANTI_WINDUP_MODES.includes(l.antiWindup))){
-   const lanes=e.lanes.map((l,i)=>({...l,laneId:ids[i]!})),d=changeTemplate(n.draft,{...n.draft.template,comparisonFactor:e.factor,lanes},e.blank??[]);
+   const lanes=e.lanes.map((l,i)=>({...l,laneId:ids[i]!}));let d=changeTemplate(n.draft,{...n.draft.template,comparisonFactor:e.factor,lanes},e.blank??[]);
+   const fields:Record<string,RawField>={...d.fields};for(const [i,l] of e.lanes.entries()){const old=n.draft.template.lanes.findIndex(x=>x.laneId===l.laneId&&JSON.stringify(x.gainSpec)===JSON.stringify(l.gainSpec));if(old<0)continue;for(const [path,v] of Object.entries(n.draft.fields)){const prefix='/lanes/'+old+'/';if(path.startsWith(prefix)){const key='/lanes/'+i+'/'+path.slice(prefix.length);if(fields[key]&&!e.blank?.includes(key))fields[key]=v;}}}d=validate(d.template,fields,d.revision,d.lastValid);
    // Caller specifies replacement specs explicitly; reducer never chooses hidden gains.
    update({confirmation:{kind:'DRAFT',draft:d,target:null}});
   }break;
@@ -206,8 +208,8 @@ export function reduceSession(s:Session,e:Event):Transition{
   case 'MANUAL_TERMS':if(!n.confirmation){
    const c=n.draft.template,i=c.lanes.findIndex(l=>l.laneId===e.lane),l=c.lanes[i];if(!l||l.gainSpec.sourceId!=='BL.GAIN.MANUAL.1')break;
    let d=n.draft;const fields:Record<string,RawField>={...d.fields};let template=d.template,changed=false;
-   for(const k of ['kp','ki','kd'] as const){
-    const path='/lanes/'+i+'/gainSpec/gains/'+k,old=fields[path]!,disabled=!e.terms.includes(k[1]!.toUpperCase());
+   for(const j of c.comparisonFactor==='ANTI_WINDUP'?c.lanes.map((_,j)=>j):[i])for(const k of ['kp','ki','kd'] as const){
+    const path='/lanes/'+j+'/gainSpec/gains/'+k,old=fields[path]!,disabled=!e.terms.includes(k[1]!.toUpperCase());
     if(disabled){changed=changed||!old.disabled||old.lastValidSI!==0||old.error!==null;fields[path]={raw:'0',lastValidSI:0,error:null,edited:true,disabled:true};template=withValue(template,path,0);}
     else if(old.disabled){changed=true;fields[path]={raw:'0',lastValidSI:0,error:null,edited:true,disabled:false};}
    }

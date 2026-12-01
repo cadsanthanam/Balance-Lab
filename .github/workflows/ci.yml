@@ -146,7 +146,9 @@ jobs:
           assert wave7a <= {x['path'] for x in manifest if int(x['wave'])==7}
           wave8a={'index.html','src/styles/tokens.css','src/styles/app.css','src/ui/Shell.tsx','src/ui/Status.tsx','src/content/lessons.ts','src/ui/ConfigFields.tsx'}
           assert wave8a <= {x['path'] for x in manifest if int(x['wave'])==8}
-          expected={x['path'] for x in manifest if int(x['wave'])<=4} | wave5a | wave6a | wave7a | wave8a
+          wave8b={'src/ui/LaneSettings.tsx','src/ui/Pendulum.tsx','src/ui/ReplayControls.tsx','src/ui/Plots.tsx','src/ui/PolePlot.tsx','src/ui/DataTable.tsx','tests/unit/viewQueries.test.ts'}
+          assert wave8b <= {x['path'] for x in manifest if int(x['wave'])==8}
+          expected={x['path'] for x in manifest if int(x['wave'])<=4} | wave5a | wave6a | wave7a | wave8a | wave8b
           actual=set(subprocess.check_output(['git','ls-files','-z']).decode().strip('\x00').split('\x00'))
           missing=expected-actual
           assert not actual-expected, sorted(actual-expected)

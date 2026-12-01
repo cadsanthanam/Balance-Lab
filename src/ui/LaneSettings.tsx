@@ -22,7 +22,7 @@ export function LaneSettings({session:s,dispatch}:Props){
  const add=()=>{
   if(ls.length>=4)return;
   const i=ls.length,l=ls[0]!,source=f==='MANUAL_GAINS'?'BL.GAIN.MANUAL.1':nextSource;
-  if(f==='ANTI_WINDUP'){if(nextMode&&i<3)submit(f,[...ls,{...l,laneId:laneIds[i]!,antiWindup:nextMode}]);}
+  if(f==='ANTI_WINDUP'){if(nextMode&&i<3&&s.draft.canonical)submit(f,[...ls,{...l,laneId:laneIds[i]!,antiWindup:nextMode}]);}
   else if(source)submit(f,[...ls,{laneId:laneIds[i]!,gainSpec:spec(source,c),antiWindup:l.antiWindup}],source==='BL.GAIN.MANUAL.1'?blankManual(i):[]);
  };
  const selectFactor=(factor:ComparisonFactor,selected:LaneConfig)=>{
@@ -31,7 +31,7 @@ export function LaneSettings({session:s,dispatch}:Props){
   else if(factor==='MANUAL_GAINS'){
    const g=spec('BL.GAIN.MANUAL.1',c);
    submit(factor,laneIds.slice(0,2).map(laneId=>({laneId,gainSpec:g,antiWindup:selected.antiWindup})),[...blankManual(0),...blankManual(1)]);
-  }else{const other=ANTI_WINDUP_MODES.find(m=>m!==selected.antiWindup)!;submit(factor,[selected,{...selected,laneId:'lane-2',antiWindup:other}]);}
+  }else{const other=ANTI_WINDUP_MODES.find(m=>m!==selected.antiWindup)!;if(s.draft.canonical)submit(factor,[selected,{...selected,laneId:'lane-2',antiWindup:other}]);}
  };
  const changeSource=(i:number,id:PublicGainSourceId)=>{
   if(f==='ANTI_WINDUP'){const g=spec(id,c);submit(f,ls.map(l=>({...l,gainSpec:g})),id==='BL.GAIN.MANUAL.1'?ls.flatMap((_,j)=>blankManual(j)):[]);}
@@ -73,9 +73,9 @@ export function LaneSettings({session:s,dispatch}:Props){
     </div>
     {f==='GAIN_SOURCE'&&g.sourceId!=='BL.GAIN.MANUAL.1'&&report?.resolvedGain&&!ls.some(x=>x.gainSpec.sourceId==='BL.GAIN.MANUAL.1')&&<button type="button" onClick={()=>dispatch({type:'COPY_GAINS',lane:l.laneId,from:l.laneId,context:'PREVIEW'})}>Copy exact preview gains to manual (confirm)</button>}
     <div className="bl-actions"><button type="button" disabled={i===0} onClick={()=>dispatch({type:'MOVE_LANE',from:i,to:i-1})}>Move lane {i+1} up</button><button type="button" disabled={i===ls.length-1} onClick={()=>dispatch({type:'MOVE_LANE',from:i,to:i+1})}>Move lane {i+1} down</button><button type="button" disabled={ls.length===1} onClick={()=>submit(ls.length===2?'GAIN_SOURCE':f,ls.filter((_,j)=>j!==i))}>Remove lane {i+1} (confirm)</button></div>
-    <div className="bl-field"><label htmlFor={'factor-'+i}>Start study from lane {i+1}</label><select id={'factor-'+i} value={f} onChange={e=>selectFactor(e.currentTarget.value as ComparisonFactor,l)}>{(Object.keys(factors) as ComparisonFactor[]).map(k=><option key={k} value={k}>{factors[k]}</option>)}</select></div>
+    <div className="bl-field"><label htmlFor={'factor-'+i}>Start study from lane {i+1}</label><select id={'factor-'+i} value={f} disabled={!s.draft.canonical} onChange={e=>selectFactor(e.currentTarget.value as ComparisonFactor,l)}>{(Object.keys(factors) as ComparisonFactor[]).map(k=><option key={k} value={k}>{factors[k]}</option>)}</select></div>
    </fieldset>;
   })}
-  <button type="button" disabled={disabled||ls.length>=(f==='ANTI_WINDUP'?3:4)||(f==='GAIN_SOURCE'&&!nextSource)||(f==='ANTI_WINDUP'&&!nextMode)} onClick={add}>Add lane (confirm)</button>
+  <button type="button" disabled={disabled||f==='ANTI_WINDUP'&&!s.draft.canonical||ls.length>=(f==='ANTI_WINDUP'?3:4)||(f==='GAIN_SOURCE'&&!nextSource)||(f==='ANTI_WINDUP'&&!nextMode)} onClick={add}>Add lane (confirm)</button>
  </section>;
 }

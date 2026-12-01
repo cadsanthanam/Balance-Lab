@@ -11,6 +11,7 @@ export function Pendulum({result,laneId,cursorS}:{result:ExperimentResult;laneId
  if(!q.ok||!lane||!result.resolvedExperiment)return <section className="bl-panel"><h3>{title}</h3><p>No valid trajectory available.</p></section>;
  const v=q.value,p=result.resolvedExperiment.plantDefinition,theta=v.state[0],end=pivotPoint(p.rodLengthM,theta),mass=pivotPoint(p.config.hM,theta);
  const arc=pivotPoint(36/145,theta),command=v.currentCommand?.transaction;
+ const torque=command?.appliedNm??0;const torqueArrow=torque>0?'M 81 110 A 49 49 0 0 1 159 110 l -10 -2 m 10 2 l -3 -10':'M 159 110 A 49 49 0 0 0 81 110 l 10 -2 m -10 2 l 3 -10';
  const description='Angle '+displayNumber(v.thetaDeg,'°')+', rate '+displayNumber(v.omegaDegS,'°/s')+', applied torque '+displayNumber(command?.appliedNm??null,'N·m')+', disturbance '+displayNumber(v.currentDisturbanceNm,'N·m')+(v.ended?', '+physicalLabel(lane,v.timeS):'');
  return <figure className="bl-panel bl-stack" style={{margin:0}}><figcaption><strong>{title}</strong></figcaption>
   <svg viewBox="0 0 240 184" width="100%" role="img" aria-labelledby={uid+'-title '+uid+'-desc'}>
@@ -21,6 +22,7 @@ export function Pendulum({result,laneId,cursorS}:{result:ExperimentResult;laneId
    <circle cx="120" cy="140" r="4" fill="var(--bl-surface)" stroke="var(--bl-text)" strokeWidth="2"/>
    {p.config.mpKg!==0&&<circle cx={mass[0]} cy={mass[1]} r="7" fill="var(--bl-accent)" stroke="var(--bl-text)"/>}
    {theta!==0&&<path d={'M 120 104 A 36 36 0 0 '+(theta>0?1:0)+' '+arc[0]+' '+arc[1]} stroke="var(--bl-accent)" strokeWidth="2" fill="none"/>}
+   {torque!==0&&<path d={torqueArrow} fill="none" stroke="var(--bl-warning)" strokeWidth="2"><title>Applied torque: {torque} N·m</title></path>}
    <text x="124" y="31" fontSize="12" fill="var(--bl-text)">0°</text><text x="7" y="135" fontSize="12" fill="var(--bl-text)">−90°</text><text x="197" y="135" fontSize="12" fill="var(--bl-text)">+90°</text>
    <path d="M 16 40 V 83.5 M 12 40 H 20 M 12 83.5 H 20" stroke="var(--bl-text)" fill="none"/><text x="24" y="63" fontSize="11" fill="var(--bl-text)">0.30 m</text>
   </svg>
