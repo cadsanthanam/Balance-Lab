@@ -18,7 +18,7 @@ export function Experiment(props:ViewProps){
  return <Workspace configuration={<ConfigFields {...props}><LaneSettings {...props}/></ConfigFields>}>
  <SessionStatus session={s}/>
  {!r?<section className="bl-panel bl-stack"><h2>Initial configuration — not a trajectory</h2>{s.draft.canonical?<><details><summary>Initial settings and comparison</summary><SettingsStrip config={s.draft.canonical}/></details><div className="bl-lanes bl-initial-lanes" data-count={s.draft.canonical.lanes.length}>{s.draft.canonical.lanes.map(l=><DraftPendulum key={l.laneId} config={s.draft.canonical!} laneId={l.laneId}/>)}</div></>:<p>Invalid configuration. Correct the draft to display its initial pose.</p>}</section>:<><Apparatus key={s.committed!.identity} {...props}/><ReplayControls {...props}/></>}
- <Results {...props} compact/>
+ <Results {...props} compact showPrevious={false}/>
  {r&&<><Plots session={s} dispatch={dispatch}/><a href="#analysis">Inspect analysis</a></>}
  <EvidenceActions {...props}/>
  <details className="bl-panel"><summary>Next investigation</summary><p>{lessonFor(r?.config.experimentId??s.draft.origin).interpretation}</p><p>Export the current result before making a separate run if you need to retain it.</p></details>

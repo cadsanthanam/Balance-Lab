@@ -54,6 +54,12 @@ export function LaneStatus({lane,timeS}:{lane:Pick<LaneResult,'preflight'|'execu
     {lane.analysisDiagnostic&&<p className="bl-small">{lane.analysisDiagnostic}</p>}
   </div>;
 }
+/** Shared evidence disclosure. Screen composition may suppress only a duplicate. */
+export function PreviousEvidenceNotice({session}:{session:Session}){
+  const differs=settingsDiffer(session);
+  if(!session.committed||(!differs&&session.active?.kind!=='START'))return null;
+  return <p className="bl-notice" data-tone="warning">Showing previous committed settings. {differs?'Edited settings have not been executed.':'The active request is separate from the committed results.'}</p>;
+}
 export function SessionStatus({session}:{session:Session}){
   const a=session.active, fraction=a?.progress?.fraction;
   const phase=a?{PREVIEW:'Checking draft',PREFLIGHT:'Validating',SIMULATE:'Running simulation',ANALYZE:'Analyzing',IMPORT:'Checking import',EXPORT:'Preparing evidence',SUBSET:'Calculating comparison',CANCELLING:'Cancelling'}[a.phase]:session.committed?'Results available':'No committed result';
@@ -61,7 +67,7 @@ export function SessionStatus({session}:{session:Session}){
   return <div className="bl-stack">
     <p role="status" aria-atomic="true" className="bl-status">{phase}{a?.phase==='SIMULATE'&&milestone!==null?' · '+milestone+'% milestone':''}</p>
     {a?.kind==='START'&&a.phase==='SIMULATE'&&typeof fraction==='number'&&<progress className="bl-progress" aria-label="Simulation progress" max={1} value={fraction}/>}
-    {session.committed&&(settingsDiffer(session)||a?.kind==='START')&&<p className="bl-notice" data-tone="warning">Showing previous committed settings. {settingsDiffer(session)?'Edited settings have not been executed.':'The active request is separate from the committed results.'}</p>}
+    <PreviousEvidenceNotice session={session}/>
     {session.pending&&<p className="bl-notice" data-tone="warning">Separate {session.pending.kind==='IMPORT'?'import review':'diagnostic'}: {session.pending.detail}. Existing evidence is retained until explicit replacement.</p>}
     {session.notice&&<p className="bl-notice" role={session.pending?.kind==='FAULT'||session.pending?.kind==='REJECTION'?'alert':'status'}>{session.notice}</p>}
   </div>;

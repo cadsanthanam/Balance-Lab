@@ -7,7 +7,7 @@ import {METRIC_REGISTRY} from '../core/contracts.js';
 import {evidenceMetadata,metricRows,eligibleSubsetLanes} from '../app/viewQueries.js';
 import {radiansToDegrees} from '../core/units.js';
 import {SOURCE_LABELS,AW_LABELS,lessonFor} from '../content/lessons.js';
-import {LaneStatus,displayNumber,timingLabel} from './Status.js';
+import {LaneStatus,displayNumber,timingLabel,PreviousEvidenceNotice} from './Status.js';
 export type ViewProps={session:Session;dispatch:(e:Event)=>void;now:()=>number};
 export const METRIC_LABELS:Readonly<Record<MetricId,string>>=Object.freeze({peak_angle:'Peak absolute angle',final_angle:'Signed final angle',final_rate:'Signed final rate',iae:'Integral absolute error',ise:'Integral squared error',itae:'Time-weighted absolute error',rms_angle:'RMS angle',rms_rate:'RMS angular rate',band_time_fraction:'Time within angle and rate limits',peak_raw_torque:'Peak requested torque',peak_applied_torque:'Peak applied torque',torque_squared_integral:'Squared applied torque integral',torque_rms:'RMS applied torque',clipped_duration:'Clipped duration',clipped_fraction:'Clipped fraction',at_limit_duration:'At-limit duration',actuator_work_signed:'Signed actuator work',actuator_work_absolute:'Absolute actuator work',disturbance_work_signed:'Signed disturbance work',damping_loss:'Viscous damping loss',energy_balance_residual:'Energy-balance residual'});
 const windows:Readonly<Record<WindowId,string>>={O:'Observed',F:'Full 8 s',C:'Common duration',POST:'After disturbance'};
@@ -18,10 +18,11 @@ export function SettingsStrip({config:c}:{config:ExperimentConfig}){
  return <div className="bl-stack"><p>{c.plant.mpKg} kg at {c.plant.hM} m · initial tilt {displayNumber(radiansToDegrees(c.theta0Rad),'°')} · pulse {c.disturbanceNm} N·m · cap {c.capNm} N·m · sample {c.tsUs/1000} ms · max step {c.hmaxUs/1000} ms</p>
  <p>Comparison: {factor[c.comparisonFactor]}.</p><ol>{c.lanes.map(l=><li key={l.laneId}>{SOURCE_LABELS[l.gainSpec.sourceId]} — {AW_LABELS[l.antiWindup]}</li>)}</ol></div>;
 }
-export function ResultHeading({session:s}:{session:Session}){
+export function ResultHeading({session:s,showPrevious=true}:{session:Session;showPrevious?:boolean}){
  const e=s.committed;if(!e)return <section className="bl-panel bl-stack"><h2>No committed result</h2><p>Run an admissible experiment or import compatible evidence. No trajectory or metrics are available.</p><a href="#experiment">Configure experiment</a></section>;
  const r=evidenceMetadata(e.result),c=r.config;
  return <section className="bl-panel bl-stack"><h2>{e.diagnostic?'Opened diagnostic — ':''}{c.experimentId} · {lessonFor(c.experimentId).title}</h2>
+ {showPrevious&&<PreviousEvidenceNotice session={s}/>}
  {e.imported&&<p className="bl-notice">Imported evidence — integrity and schema checked; not proof of authorship or hardware performance.</p>}
  <p>Comparison: {{COMPLETE:'Complete',INCOMPLETE:'Incomplete',REJECTED:'Rejected'}[r.comparisonStatus]} · metric analysis: {{COMPLETE:'Complete',INCOMPLETE:'Incomplete',NOT_RUN:'Not run',NOT_APPLICABLE:'Not applicable'}[r.analysisStatus]}.</p><p>Result identity: <code>{e.identity}</code></p><SettingsStrip config={c}/>
  <details><summary>Exact settings and provenance</summary><dl className="bl-pair"><dt>Model</dt><dd>{c.plant.modelId} · {c.plant.modelVersion}</dd><dt>Engine</dt><dd><code>{r.engineBuildId}</code></dd><dt>Artifact manifest</dt><dd><code>{r.resolvedExperiment?.artifactManifestSha256??'Unavailable'}</code></dd><dt>Request hash</dt><dd><code>{r.requestHash}</code></dd><dt>Reproduction hash</dt><dd><code>{r.reproductionHash??'Unavailable'}</code></dd><dt>Runtime</dt><dd>{c.runtimeId} · {c.runtimeVersion}</dd><dt>Metrics</dt><dd>{c.metricsId} · {c.metricsVersion}</dd></dl>
@@ -77,7 +78,7 @@ export function MetricTable({session:s,dispatch,now,compact=false}:{session:Sess
  <p className="bl-help">Absolute mechanical work is the integral of |applied torque × angular velocity|; it is not electrical energy. Signed work, final angle and final rate retain their signs. No aggregate ranking is calculated.</p>
  </section>;
 }
-export function Results(props:ViewProps&{compact?:boolean}){
+export function Results(props:ViewProps&{compact?:boolean;showPrevious?:boolean}){
  const r=props.session.committed?.result;
- return <div className="bl-stack"><ResultHeading session={props.session}/>{r&&<><OutcomeMatrix result={r}/><MetricTable {...props}/></>}</div>;
+ return <div className="bl-stack"><ResultHeading session={props.session} showPrevious={props.showPrevious??true}/>{r&&<><OutcomeMatrix result={r}/><MetricTable {...props}/></>}</div>;
 }

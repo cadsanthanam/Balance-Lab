@@ -177,3 +177,12 @@ button.bl-primary:disabled { background:var(--bl-surface); color:var(--bl-muted)
  .bl-draft-summary { line-height:1.5; }
  .bl-run-actions>button { flex:1 1 100%; font-size:1rem; min-width:44px; min-height:44px; }
 }
+
+/* R3: keep each label/value pair together in the compact draft summary.
+   Two columns and a spanning final item avoid four separate label/value rows.
+   Long or invalid raw entries still wrap naturally; no fixed heights. */
+@media(max-width:767px) {
+ .bl-draft-summary { grid-template-columns:repeat(2,minmax(0,1fr)); gap:0 8px; }
+ .bl-draft-summary div { display:flex; flex-wrap:wrap; align-items:baseline; gap:0 4px; }
+ .bl-draft-summary div:last-child { grid-column:1/-1; }
+}

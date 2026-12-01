@@ -134,7 +134,8 @@ describe('Wave 8C scientific screen and evidence presentation',()=>{
   const s=await session(),html=render(createElement(Results,props(s)));expect(html).toContain('Physical outcomes and analysis');expect(html.indexOf('Physical outcomes and analysis')).toBeLessThan(html.indexOf('Detailed scientific metrics'));
   expect(html).toContain('Energy-balance residual');expect(html).toContain('not electrical energy');expect(html).not.toContain('<option value="C">');
   const edited=reduceSession(s,{type:'EDIT',path:'/plant/mpKg',raw:'.321'}).state;
-  expect(render(createElement(Results,props(edited)))).toContain('Showing previous experiment. Edited settings have not been executed.');
+  expect(render(createElement(Results,props(edited)))).toContain('Showing previous committed settings. Edited settings have not been executed.');
+  expect(render(createElement(Results,{...props(edited),showPrevious:false}))).not.toContain('Showing previous committed settings.');
  },180000);
  it('unavailable learned model has no invented gain or qualification score',()=>{
   const html=render(createElement(ModelCard,{session:initSession(build)}));expect(html).toContain('No approved learned model');expect(html).toContain('371 trainable parameters');expect(html).toContain('No learned inference result');expect(html).toContain('unavailable for approved production inference');
