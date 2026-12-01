@@ -150,12 +150,14 @@ jobs:
           assert wave8b <= {x['path'] for x in manifest if int(x['wave'])==8}
           wave8c={'src/ui/Results.tsx','src/ui/ModelCard.tsx','src/ui/EvidenceActions.tsx','src/views/Experiment.tsx','src/views/Controller.tsx','src/views/Analysis.tsx','src/views/Theory.tsx'}
           assert wave8c <= {x['path'] for x in manifest if int(x['wave'])==8}
-          expected={x['path'] for x in manifest if int(x['wave'])<=4} | wave5a | wave6a | wave7a | wave8a | wave8b | wave8c
+          wave8d={'src/main.tsx','src/app/App.tsx','playwright.config.ts','tests/e2e/lab.spec.ts','tests/e2e/accessibility.spec.ts'}
+          assert wave8a | wave8b | wave8c | wave8d == {x['path'] for x in manifest if int(x['wave'])==8}
+          expected={x['path'] for x in manifest if int(x['wave'])<=4} | wave5a | wave6a | wave7a | wave8a | wave8b | wave8c | wave8d
           actual=set(subprocess.check_output(['git','ls-files','-z']).decode().strip('\x00').split('\x00'))
           missing=expected-actual
           assert not actual-expected, sorted(actual-expected)
           assert not missing,sorted(missing)
-          pathlib.Path('evidence/wave4/scope.json').write_text(json.dumps({'candidateOnly':True,'scope':'Wave 4 + Wave 5 + explicit Wave 6A–6E and Wave 7A–7C and Wave 8A–8C paths','gates':'OPEN','missing':sorted(missing),'tracked':len(actual)}))
+          pathlib.Path('evidence/wave4/scope.json').write_text(json.dumps({'candidateOnly':True,'scope':'Wave 4 + Wave 5 + explicit Wave 6A–6E and Wave 7A–7C and Wave 8A–8D paths','gates':'OPEN','missing':sorted(missing),'tracked':len(actual)}))
           PY
       - name: Locked JavaScript installation
         id: jsinstall
@@ -387,6 +389,36 @@ jobs:
           name: balance-lab-wave5f-smoke-${{ github.run_id }}
           path: evidence/wave5f-smoke/
           retention-days: 14
+      - name: Build private browser candidate (not public release)
+        if: always() && steps.jsinstall.outcome == 'success'
+        id: browserbuild
+        run: |
+          set -euo pipefail
+          mkdir -p evidence/wave8-browser
+          ./node_modules/.bin/vite build --mode wave8-candidate 2>&1 | tee evidence/wave8-browser/build.txt
+          find dist -type f -print0 | sort -z | xargs -0 sha256sum > evidence/wave8-browser/dist.sha256
+          git rev-parse HEAD > evidence/wave8-browser/commit.txt
+          set +e
+          npm run build > evidence/wave8-browser/public-release-refusal.txt 2>&1
+          code=$?
+          set -e
+          test "$code" != 0
+      - name: Install pinned Playwright engines and execute real browser tests
+        if: always() && steps.browserbuild.outcome == 'success'
+        run: |
+          set -euo pipefail
+          ./node_modules/.bin/playwright install --with-deps chromium firefox webkit 2>&1 | tee evidence/wave8-browser/install.txt
+          ./node_modules/.bin/playwright test 2>&1 | tee evidence/wave8-browser/tests.txt
+      - name: Preserve browser results including failures
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: balance-lab-wave8-browser-${{ github.run_id }}
+          path: |
+            evidence/wave8-browser/
+            playwright-report/
+          if-no-files-found: error
+          retention-days: 30
       - name: Preserve candidate and actual evidence
         if: always()
         run: |

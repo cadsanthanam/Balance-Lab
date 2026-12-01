@@ -94,3 +94,8 @@ fieldset.bl-panel { margin: 0; min-inline-size: 0; }
 .bl-table-region td summary { font-size:.875rem; }
 .bl-button { display:inline-flex; align-items:center; width:fit-content; overflow-wrap:anywhere; }
 @media(max-width:767px){.bl-result-grid{grid-template-columns:minmax(0,1fr);}}
+
+.bl-container code { overflow-wrap:anywhere; }
+dialog { color:var(--bl-text); background:var(--bl-surface); border:1px solid var(--bl-control); border-radius:8px; width:min(480px,calc(100% - 24px)); max-height:calc(100% - 24px); overflow:auto; padding:24px; }
+dialog::backdrop { background:rgba(23,40,58,.45); }
+.bl-nav a { min-width:44px; }
