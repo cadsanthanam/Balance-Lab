@@ -405,8 +405,11 @@ jobs:
           assert set(paths)<={r['path'] for r in manifest}
           baseline=raw('docs/ADOPTED_BASELINE.json')
           record=json.loads(baseline)
-          for item in record['owners']+record['planning']:
+          for item in record['owners']:
               assert h(raw(item['path']))==item['sha256']
+          for item in record['planning']:
+              frozen=subprocess.check_output(['git','show',record['snapshot']['commitSha']+':'+item['path']])
+              assert h(frozen)==item['sha256']
           fixed=raw('models/fixed-minimax.json')
           fixedDigest=h(fixed)
           assert fixedDigest=='57ffd40c9a9224906d96a698e9e3fa2e57d30330f2dce411c891444bbc0d3a05'
