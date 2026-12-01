@@ -63,7 +63,7 @@ export function editField(d:Draft,path:string,raw:string):Draft{
 }
 function changeTemplate(d:Draft,c:ExperimentConfig,blank:readonly string[]=[]):Draft{
  const fields:Record<string,RawField>={...fieldsFor(c)};
- for(const s of specs(c)){const prior=d.fields[s.path];if(prior&&prior.lastValidSI===s.value&&s.path.indexOf('/lanes/')!==0)fields[s.path]=prior;}
+ for(const s of specs(c)){const prior=d.fields[s.path];if(prior&&prior.lastValidSI===s.value&&(!s.path.startsWith('/lanes/')||d.template.lanes[Number(s.path.split('/')[2])]?.gainSpec.sourceId===c.lanes[Number(s.path.split('/')[2])]?.gainSpec.sourceId))fields[s.path]=prior;}
  for(const p of blank)if(fields[p])fields[p]={...fields[p]!,raw:'',error:'Enter a complete ASCII decimal number',edited:true};
  return validate(c,fields,d.revision+1,d.lastValid);
 }
@@ -155,7 +155,7 @@ export function reduceSession(s:Session,e:Event):Transition{
  const notice=(detail:string)=>update({notice:detail});
  const release=(r:ExperimentResult|ArrayBuffer|null|undefined)=>{if(r)effects.push({type:'RELEASE',value:r});};
  const idle=()=>!n.active&&!n.pendingRun&&!n.confirmation;
- const blocked=()=>traceBearing(n.pending)||n.download.bytes!==null;
+ const blocked=()=>traceBearing(n.pending)||n.pending?.kind==='IMPORT'||n.download.bytes!==null;
  const pause=(now:number)=>update({replay:replayReduce(n.replay,{type:'PAUSE',now})});
  const launch=(kind:Operation,c:Capture|null=null,source:ExperimentResult|null=null,subset:ComparisonView|null=null,ids:readonly LaneId[]=[],bytes:ArrayBuffer|null=null)=>{
   const a:Active=freeze({token:n.sequence+1,kind,phase:kind==='START'?'PREFLIGHT':kind,capture:c,source,subset,ids:[...ids],progress:null,preflight:null,cancelled:false});
@@ -240,7 +240,7 @@ export function reduceSession(s:Session,e:Event):Transition{
    launch('SUBSET',null,n.committed.result,null,ids);
   }break;
   case 'RESTORE_FULL':if(idle())update({presentation:{...n.presentation,subset:null}});break;
-  case 'OPEN_PENDING':if(idle()&&n.pending?.evidence&&n.pending.evidence.result.lanes.some(l=>l.trace))update({confirmation:{kind:'OPEN',draft:null,target:null}});break;
+  case 'OPEN_PENDING':if(idle()&&n.pending?.evidence&&(n.pending.kind==='IMPORT'||n.pending.evidence.result.lanes.some(l=>l.trace)))update({confirmation:{kind:'OPEN',draft:null,target:null}});break;
   case 'DISCARD_PENDING':if(idle()){release(n.pending?.evidence?.result);update({pending:null});}break;
   case 'CLEAR':if(idle()){
    const unexported=e.target!=='PENDING'&&n.committed&&!n.committed.downloaded||e.target!=='COMMITTED'&&n.pending?.evidence&&!n.pending.evidence.downloaded;
@@ -252,7 +252,7 @@ export function reduceSession(s:Session,e:Event):Transition{
    if(n.pending?.evidence?.identity===e.identity)update({pending:{...n.pending,evidence:{...n.pending.evidence,downloaded:true}}});
   }break;
   case 'DISCARD_DOWNLOAD':if(idle()){release(n.download.bytes);update({download:noDownload});}break;
-  case 'PREFLIGHT':if(n.active?.token===e.token&&n.active.kind==='START'){update({active:{...n.active,preflight:e.data,phase:n.active.cancelled?'CANCELLING':'SIMULATE'}});}break;
+  case 'PREFLIGHT':if(n.active?.token===e.token&&n.active.kind==='START'){update({active:{...n.active,preflight:e.data,phase:n.active.cancelled?'CANCELLING':e.data.resolvedExperiment?'SIMULATE':'PREFLIGHT'}});}break;
   case 'PROGRESS':if(n.active?.token===e.token&&!n.active.cancelled){
    const a=n.active;update({active:{...a,progress:e.progress,phase:a.kind==='START'&&['PREFLIGHT','SIMULATE','ANALYZE'].includes(e.progress.phase)?e.progress.phase as Active['phase']:a.phase}});
   }break;
@@ -298,7 +298,7 @@ export function reduceSession(s:Session,e:Event):Transition{
  * Local monotonic tokens bind effects even while a preview is being superseded.
  */
 export class SessionController{
- private current:Session;private timer:ReturnType<typeof setTimeout>|null=null;private closed=false;private listeners=new Set<(s:Session)=>void>();
+ private current:Session;private timer:ReturnType<typeof setTimeout>|null=null;private timerRevision:number|null=null;private closed=false;private listeners=new Set<(s:Session)=>void>();
  constructor(private readonly client:WorkerClient,build:ClientBinding,mlAvailable=false){this.current=initSession(build,mlAvailable);this.schedule();}
  get state(){return this.current;}
  subscribe(fn:(s:Session)=>void){this.listeners.add(fn);return ()=>this.listeners.delete(fn);}
@@ -308,9 +308,10 @@ export class SessionController{
   this.schedule();for(const fn of this.listeners){try{fn(this.current);}catch{/* observer cannot alter state */}}
  }
  private schedule(){
-  if(this.timer!==null)clearTimeout(this.timer);this.timer=null;
-  const s=this.current;
-  if(!this.closed&&!s.active&&!s.pendingRun&&!s.confirmation&&!traceBearing(s.pending)&&!s.download.bytes&&s.preview.status==='PENDING'&&s.draft.canonical){const revision=s.draft.revision;this.timer=setTimeout(()=>{this.timer=null;this.dispatch({type:'PREVIEW_DUE',revision});},200);}
+  const s=this.current,eligible=!this.closed&&!s.active&&!s.pendingRun&&!s.confirmation&&!traceBearing(s.pending)&&s.pending?.kind!=='IMPORT'&&!s.download.bytes&&s.preview.status==='PENDING'&&s.draft.canonical!==null;
+  if(eligible&&this.timer!==null&&this.timerRevision===s.draft.revision)return;
+  if(this.timer!==null)clearTimeout(this.timer);this.timer=null;this.timerRevision=null;
+  if(eligible){const revision=s.draft.revision;this.timerRevision=revision;this.timer=setTimeout(()=>{this.timer=null;this.timerRevision=null;this.dispatch({type:'PREVIEW_DUE',revision});},200);}
  }
  private effect(e:Effect){
   if(e.type==='RELEASE'){this.client.release(e.value);return;}
