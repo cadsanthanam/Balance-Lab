@@ -21,10 +21,19 @@ for(const width of [320,360,390,768,1024,1199,1200,1440,1920]){
  test('viewport '+width+' reflow and navigation',async({page},info)=>{
   await page.setViewportSize({width,height:width===320?568:width===360?640:width===390?844:900});await page.goto('/');
   for(const route of ['#experiment','#controller','#analysis','#theory']){
-   await page.locator('nav a[href="'+route+'"]').click();await expect(page.locator('nav a[href="'+route+'"]')).toHaveAttribute('aria-current','page');
+   await page.locator('nav[aria-label="Main navigation"] a[href="'+route+'"]').click();await expect(page.locator('nav[aria-label="Main navigation"] a[href="'+route+'"]')).toHaveAttribute('aria-current','page');
    expect(await page.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth)).toBe(true);
   }
   await page.locator('nav a[href="#experiment"]').click();
   await page.screenshot({path:info.outputPath('experiment-'+width+'.png'),fullPage:true});
  });
 }
+
+test('Wave 8F: automated accessibility on all four route entry states',async({page},info)=>{
+ await page.goto('/');
+ for(const route of ['#experiment','#controller','#analysis','#theory']){
+  await page.locator('nav[aria-label="Main navigation"] a[href="'+route+'"]').click();
+  const a=await new AxeBuilder({page:page as unknown as ConstructorParameters<typeof AxeBuilder>[0]['page']}).withTags(['wcag2a','wcag2aa','wcag21a','wcag21aa','wcag22aa']).analyze();
+  await info.attach('axe-'+route.slice(1),{body:JSON.stringify(a,null,2),contentType:'application/json'});expect(a.violations).toEqual([]);
+ }
+});

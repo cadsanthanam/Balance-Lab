@@ -29,6 +29,7 @@ function Confirm({session,dispatch}:{session:RenderSession;dispatch:(e:Event)=>v
  return <dialog ref={dialog} aria-labelledby="bl-confirm-title" aria-describedby="bl-confirm-detail" onCancel={e=>{e.preventDefault();dispatch({type:'CONFIRM',yes:false});}}>
   <div className="bl-stack"><h2 id="bl-confirm-title">{title}</h2>
   <p id="bl-confirm-detail">{c.kind==='DRAFT'?'The proposed settings replace the affected draft fields. Committed evidence will not change.':c.kind==='CLEAR'?'The selected local evidence and associated generated download will be released. Unsaved data cannot be recovered.':'Opening this evidence replaces the current committed result. The draft remains unchanged. Export any evidence you need before replacing it.'}</p>
+  {c.kind==='DRAFT'&&c.draft&&<details><summary>Review proposed controller settings</summary><p>Current: {session.draft.template.lanes.map(l=>l.gainSpec.sourceId+' / '+l.antiWindup).join('; ')}</p><p>Proposed: {c.draft.template.lanes.map(l=>l.gainSpec.sourceId+' / '+l.antiWindup).join('; ')}</p></details>}
   <div className="bl-actions"><button ref={cancel} type="button" onClick={()=>dispatch({type:'CONFIRM',yes:false})}>Cancel</button><button type="button" onClick={()=>dispatch({type:'CONFIRM',yes:true})}>{c.kind==='DRAFT'?'Replace draft':c.kind==='CLEAR'?'Release evidence':'Open evidence'}</button></div></div>
  </dialog>;
 }

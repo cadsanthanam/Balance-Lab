@@ -110,7 +110,7 @@ import {Experiment} from '../../src/views/Experiment.js';
 import {Controller} from '../../src/views/Controller.js';
 import {Analysis} from '../../src/views/Analysis.js';
 import {Theory} from '../../src/views/Theory.js';
-import {evidenceMetadata,snapshotDescription,eligibleSubsetLanes} from '../../src/app/viewQueries.js';
+import {evidenceMetadata,snapshotDescription,eligibleSubsetLanes,configuredFeatures} from '../../src/app/viewQueries.js';
 import {METRIC_REGISTRY} from '../../src/core/contracts.js';
 import {LESSON_INTERPRETATION} from '../../src/content/lessons.js';
 import {extractGeneratedSummary,packZip} from '../../src/evidence/package.js';
@@ -138,7 +138,7 @@ describe('Wave 8C scientific screen and evidence presentation',()=>{
  },180000);
  it('unavailable learned model has no invented gain or qualification score',()=>{
   const html=render(createElement(ModelCard,{session:initSession(build)}));expect(html).toContain('No approved learned model');expect(html).toContain('371 trainable parameters');expect(html).toContain('No learned inference result');expect(html).toContain('unavailable for approved production inference');
-  expect(Object.keys(LESSON_INTERPRETATION).length).toBe(7);
+  expect(Object.keys(LESSON_INTERPRETATION).length).toBe(7);expect(get(configuredFeatures(0,.6)).canonicalFeatures).toEqual({mpKg:0,hM:.45});
  });
  it('four views render without fake traces or current commands before Run',()=>{
   const s=initSession(build);

@@ -67,3 +67,14 @@ test('Wave 8F: explicit classical continuation preserves exact draft and route f
  await expect(page.getByRole('button',{name:'Run experiment'})).toHaveAttribute('aria-disabled','false');
  for(const route of ['#controller','#theory','#analysis','#experiment']){await page.locator('nav a[href="'+route+'"]').click();await expect(page.locator('h1')).toBeFocused();await page.screenshot({path:info.outputPath('wave8f-'+route.slice(1)+'.png'),fullPage:true});}
 });
+
+test('Wave 8F: actual nontrivial anti-windup lanes and scientific legend',async({page},info)=>{
+ await page.goto('/');await page.getByLabel('Experiment',{exact:true}).selectOption('EXP-05');
+ await page.getByLabel('Payload mass (kg)',{exact:true}).fill('0');await page.getByLabel('Initial tilt (°)',{exact:true}).fill('8');await page.getByLabel('Disturbance torque (N·m)',{exact:true}).fill('0');await page.getByLabel('Actuator torque limit (N·m)',{exact:true}).fill('12');
+ await page.getByRole('button',{name:'Run experiment'}).click();await expect(page.getByRole('heading',{name:'Accepted trajectory · EXP-05'})).toBeVisible({timeout:120000});
+ await expect(page.locator('.bl-lanes figure')).toHaveCount(3);
+ for(const mode of ['None','Conditional integration','Back-calculation'])await expect(page.getByRole('button',{name:new RegExp('Analytical scheduled PID · '+mode+'$')})).toBeVisible();
+ await page.getByLabel('Exact time (s)',{exact:true}).fill('0.123');await page.getByRole('button',{name:'Seek exact time'}).click();await expect(page.getByText(/Cursor 0\.123 s of/)).toBeVisible();
+ await page.screenshot({path:info.outputPath('anti-windup-accepted.png'),fullPage:true});
+ await page.getByRole('link',{name:'Analysis',exact:true}).click();await page.getByRole('button',{name:'Stacked metric view'}).click();await expect(page.locator('.bl-metric-stack')).toBeVisible();
+});

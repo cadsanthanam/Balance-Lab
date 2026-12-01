@@ -59,16 +59,16 @@ function Chart({title,unit,series,extent,cursor,band,disturbance,seek,terminals,
  </section>;
 }
 type StateData=Readonly<{id:LaneId;angle:Result<readonly PlotPoint[]>;rate:Result<readonly PlotPoint[]>}>;
-export function Plots({session:s,dispatch}:{session:Session;dispatch:(e:Event)=>void}){
+export function Plots({session:s,dispatch,pidOnly=false}:{session:Session;dispatch:(e:Event)=>void;pidOnly?:boolean}){
  const r=s.committed?.result??null,extent=s.presentation.extent,visible=s.presentation.visible;
  const [data,setData]=useState<Readonly<{result:ExperimentResult;extent:Extent;rows:readonly StateData[]}>|null>(null);
  // Recompute only on committed identity or horizontal extent change, never on replay frames.
  const start=extent[0],end=extent[1],id=s.presentation.lane;
  const seek=useCallback((t:number)=>{if(s.replay.endS!==null&&t<=s.replay.endS)dispatch({type:'REPLAY',event:{type:'SEEK',timeS:t}});},[s.replay.endS,dispatch]);
  const heldData=useMemo(()=>{const keys=['rawNm','appliedNm','pNm','iNm','dNm','xIBeforeNm'] as const;return keys.map(key=>({key,value:r?heldSeries(r,id,key,[start,end]):null}));},[r,id,start,end]);
- useEffect(()=>{let stopped=false;if(!r)return;
+ useEffect(()=>{let stopped=false;if(!r||pidOnly)return;
   const work=async()=>{const rows:StateData[]=[];for(const l of r.lanes){if(stopped)return;if(!l.trace)continue;const angle=await stateSeries(r,l.laneId,'ANGLE',[start,end],()=>stopped);if(stopped)return;const rate=await stateSeries(r,l.laneId,'RATE',[start,end],()=>stopped);rows.push({id:l.laneId,angle,rate});}if(!stopped)setData({result:r,extent:[start,end],rows});};void work();return()=>{stopped=true;};
- },[r,start,end]);
+ },[r,start,end,pidOnly]);
  const ready=data!==null&&data.result===r&&data.extent[0]===start&&data.extent[1]===end;
  const rows=useMemo(()=>ready&&data?data.rows:[],[ready,data]);
  const laneSeries=useCallback((axis:'angle'|'rate'):Series[]=>r?rows.flatMap(row=>{const l=r.config.lanes.find(l=>l.laneId===row.id),v=row[axis];if(!l||!visible.includes(row.id)||!v.ok)return [];const [color,dash]=laneStyle(l.gainSpec.sourceId,row.id,r.config.comparisonFactor);return [{label:row.id+' · '+SOURCE_LABELS[l.gainSpec.sourceId]+(r.config.comparisonFactor==='ANTI_WINDUP'?' · '+AW_LABELS[l.antiWindup]:''),color,dash,points:v.value}];}):[],[r,rows,visible]);
@@ -80,10 +80,10 @@ export function Plots({session:s,dispatch}:{session:Session;dispatch:(e:Event)=>
  if(!r)return <p>No valid trajectory available.</p>;
  const common={extent,cursor:s.replay.cursorS,disturbance:r.config.disturbanceNm,seek,terminals:term};
  const q=snapshot(r,id,s.replay.cursorS);
- return <section className="bl-stack" aria-label="Time history plots"><h2>Time histories</h2><div className="bl-actions">{(['FIT','DETAIL','LEFT','RIGHT'] as const).map(a=><button key={a} type="button" onClick={()=>dispatch({type:'ZOOM',action:a})}>{{FIT:'Fit / reset',DETAIL:'1 s detail',LEFT:'Pan left',RIGHT:'Pan right'}[a]}</button>)}</div>
- <div className="bl-actions">{r.config.lanes.map(l=><button type="button" key={l.laneId} aria-pressed={visible.includes(l.laneId)} onClick={()=>dispatch({type:'LEGEND',lane:l.laneId})}>{l.laneId} · {SOURCE_LABELS[l.gainSpec.sourceId]}{r.config.comparisonFactor==='ANTI_WINDUP'?' · '+AW_LABELS[l.antiWindup]:''}</button>)}<button type="button" onClick={()=>dispatch({type:'LEGEND',lane:null})}>Show all</button></div>
+ return <section className="bl-stack" aria-label="Time history plots"><h2>{pidOnly?'Executed PID time histories':'Time histories'}</h2><div className="bl-actions">{(['FIT','DETAIL','LEFT','RIGHT'] as const).map(a=><button key={a} type="button" onClick={()=>dispatch({type:'ZOOM',action:a})}>{{FIT:'Fit / reset',DETAIL:'1 s detail',LEFT:'Pan left',RIGHT:'Pan right'}[a]}</button>)}</div>
+ {!pidOnly&&<><div className="bl-actions">{r.config.lanes.map(l=><button type="button" key={l.laneId} aria-pressed={visible.includes(l.laneId)} onClick={()=>dispatch({type:'LEGEND',lane:l.laneId})}>{l.laneId} · {SOURCE_LABELS[l.gainSpec.sourceId]}{r.config.comparisonFactor==='ANTI_WINDUP'?' · '+AW_LABELS[l.antiWindup]:''}</button>)}<button type="button" onClick={()=>dispatch({type:'LEGEND',lane:null})}>Show all</button></div>
  <p className="bl-help">Display only: at most 2,000 state points per series, with owner extrema checks. Unresolved extrema suppress that series. Curves do not determine metrics or comparison subsets. Exact cursor and stored data tables are the numerical alternatives.</p>
- {!ready?<p role="status">Preparing accepted dense display series…</p>:visible.length===0?<p>No state series selected.</p>:<><Chart {...common} title="Angle" unit="°" band={1} series={angleSeries} errors={errors('angle')}/><Chart {...common} title="Angular rate" unit="°/s" band={5} series={rateSeries} errors={errors('rate')}/></>}
+ {!ready?<p role="status">Preparing accepted dense display series…</p>:visible.length===0?<p>No state series selected.</p>:<><Chart {...common} title="Angle" unit="°" band={1} series={angleSeries} errors={errors('angle')}/><Chart {...common} title="Angular rate" unit="°/s" band={5} series={rateSeries} errors={errors('rate')}/></>}</>}
  <p className="bl-small">{r.config.disturbanceNm===0?"No disturbance exposure.":r.lanes.map(l=>l.laneId+": "+(!l.trace?"not executed":l.trace.terminal.tS<=2.5?"pulse not reached":l.trace.terminal.tS<2.75?"partial pulse exposure "+(l.trace.terminal.tS-2.5)+" s":"full pulse exposure 0.25 s")).join("; ")}</p>
  <div className="bl-field"><label htmlFor="plot-lane">Command and PID lane</label><select id="plot-lane" value={id} onChange={e=>dispatch({type:'SELECT_LANE',lane:e.currentTarget.value as LaneId})}>{r.config.lanes.map(l=><option key={l.laneId}>{l.laneId}</option>)}</select></div>
  {heldData.flatMap(x=>x.value&&!x.value.ok?[<p key={x.key} className="bl-error">{x.key}: {x.value.detail}</p>]:[])}

@@ -6,6 +6,9 @@ import {denseFromSegment,evaluateCubic} from '../runtime/dense.js';
 import {realRoots,nextUp} from '../runtime/roots.js';
 import {acceptedOverlap} from '../analysis/quadrature.js';
 import {rootTolerance} from '../analysis/timing.js';
+import {canonicalizeFeatures} from '../ai/features.js';
+/** Display-only feature identity from the same owner used by inference; no fitted model required. */
+export function configuredFeatures(mpKg:number,hM:number){return canonicalizeFeatures(mpKg,hM);}
 const ok=<T>(value:T):Result<T>=>({ok:true,value});
 const fail=(detail:string):Result<never>=>({ok:false,code:'ANALYSIS_UNAVAILABLE',detail,field:null});
 function take<T>(r:Result<T>):T{if(!r.ok)throw Error(r.detail);return r.value;}

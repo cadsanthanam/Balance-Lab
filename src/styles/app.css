@@ -120,3 +120,15 @@ button.bl-primary:disabled { background:var(--bl-surface); color:var(--bl-muted)
 
 .bl-chart-wrap { position:relative; min-width:0; }
 .bl-chart-cursor { position:absolute; top:20px; bottom:46px; width:1px; background:#17283A; pointer-events:none; }
+
+.bl-draft-summary { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:4px 8px; }
+.bl-draft-summary div { min-width:0; }
+.bl-draft-summary dt { font-weight:600; }
+.bl-draft-summary dd { margin:0; overflow-wrap:anywhere; }
+.bl-header-help { width:fit-content; min-height:24px; font-size:.875rem; }
+.bl-nav a { white-space:normal; }
+@media(max-width:767px) { .bl-run-actions>button { flex:1 1 45%; } .bl-draft-summary { grid-template-columns:repeat(3,minmax(0,1fr)); } }
+.bl-metric-stack dt { font-weight:600; }
+.bl-metric-stack dd { margin:0 0 8px; }
+.bl-metric-stack .bl-stack { gap:4px; }
+.bl-pole-grid .bl-chart-square { width:100%; aspect-ratio:1; height:auto; }
