@@ -12,7 +12,7 @@ import {parseDecimal,resetReplay,replayReduce} from './replay.js';
 import type {Replay,ReplayEvent} from './replay.js';
 import {FIT,zoom} from './viewQueries.js';
 import type {Extent} from './viewQueries.js';
-type RawField=Readonly<{raw:string;lastValidSI:number;error:string|null;edited:boolean}>;
+type RawField=Readonly<{raw:string;lastValidSI:number;error:string|null;edited:boolean;disabled?:boolean}>;
 type Fields=Readonly<Record<string,RawField>>;
 type Issue=Readonly<{field:string|null;detail:string}>;
 export type Draft=Readonly<{origin:ExperimentId;template:ExperimentConfig;fields:Fields;canonical:ExperimentConfig|null;lastValid:ExperimentConfig|null;issues:readonly Issue[];revision:number;edited:boolean}>;
@@ -53,7 +53,8 @@ function validate(template:ExperimentConfig,fields:Fields,revision:number,lastVa
 export function draftFrom(c:ExperimentConfig,revision=0):Draft{return validate(c,fieldsFor(c),revision,null);}
 export function editField(d:Draft,path:string,raw:string):Draft{
  const s=specs(d.template).find(s=>s.path===path);if(!s)return d;
- const old=d.fields[path]!,n=parseDecimal(raw,s.min,s.max),value=n.ok?s.angle?degreesToRadians(n.value):n.value:old.lastValidSI;
+ const old=d.fields[path]!;if(old.disabled)return d;
+ const n=parseDecimal(raw,s.min,s.max),value=n.ok?s.angle?degreesToRadians(n.value):n.value:old.lastValidSI;
  const error=n.ok?null:n.detail;
  if(raw===old.raw&&error===old.error&&value===old.lastValidSI)return d;
  const fields={...d.fields,[path]:{raw,lastValidSI:value,error,edited:true}};
@@ -104,7 +105,7 @@ export function readiness(s:Session):Issue|null{
 export function headerStatus(s:Session):string{
  if(s.active&&s.active.kind!=='PREVIEW')return s.active.phase;
  if(readiness(s))return 'INVALID';
- return s.committed?(s.committed.diagnostic?'INCOMPLETE':'RESULTS'):'READY';
+ return s.committed?(s.committed.diagnostic?'INCOMPLETE':'RESULTS'):s.pending&&s.pending.kind!=='IMPORT'?'INCOMPLETE':'READY';
 }
 type Effect=
  |{type:'EXECUTE';active:Active;bytes:ArrayBuffer|null}
@@ -118,6 +119,7 @@ export type Event=
  |{type:'LANES';factor:ComparisonFactor;lanes:readonly LaneConfig[];blank?:readonly string[]}
  |{type:'SOURCE';lane:LaneId;sourceId:GainSpec['sourceId']}
  |{type:'MANUAL_TERMS';lane:LaneId;terms:'P'|'PI'|'PD'|'PID'}
+ |{type:'COPY_GAINS';lane:LaneId;from:LaneId;context:'PREVIEW'|'COMMITTED'}
  |{type:'MOVE_LANE';from:number;to:number}
  |{type:'USE_AS_DRAFT'}
  |{type:'CONFIRM';yes:boolean}
@@ -203,7 +205,23 @@ export function reduceSession(s:Session,e:Event):Transition{
   }break;
   case 'MANUAL_TERMS':if(!n.confirmation){
    const c=n.draft.template,i=c.lanes.findIndex(l=>l.laneId===e.lane),l=c.lanes[i];if(!l||l.gainSpec.sourceId!=='BL.GAIN.MANUAL.1')break;
-   let d=n.draft;for(const k of ['kp','ki','kd'] as const)if(!e.terms.includes(k[1]!.toUpperCase()))d=editField(d,'/lanes/'+i+'/gainSpec/gains/'+k,'0');setDraft(d);
+   let d=n.draft;const fields:Record<string,RawField>={...d.fields};let template=d.template,changed=false;
+   for(const k of ['kp','ki','kd'] as const){
+    const path='/lanes/'+i+'/gainSpec/gains/'+k,old=fields[path]!,disabled=!e.terms.includes(k[1]!.toUpperCase());
+    if(disabled){changed=changed||!old.disabled||old.lastValidSI!==0||old.error!==null;fields[path]={raw:'0',lastValidSI:0,error:null,edited:true,disabled:true};template=withValue(template,path,0);}
+    else if(old.disabled){changed=true;fields[path]={raw:'0',lastValidSI:0,error:null,edited:true,disabled:false};}
+   }
+   if(changed)d=validate(template,fields,d.revision+1,d.lastValid);setDraft(d);
+  }break;
+  case 'COPY_GAINS':if(!n.confirmation){
+   const c=n.draft.template,i=c.lanes.findIndex(l=>l.laneId===e.lane);if(i<0)break;
+   const source=e.context==='COMMITTED'?n.committed?.result.resolvedExperiment:n.preview.status==='AVAILABLE'&&n.preview.revision===n.draft.revision?n.preview.data?.resolvedExperiment:null;
+   const g=source?.resolvedLanes.find(l=>l.laneId===e.from)?.gain;
+   if(!g){notice('No compatible resolved gain triple available');break;}
+   const lanes=c.lanes.map((l,j)=>j===i?{...l,gainSpec:{sourceId:'BL.GAIN.MANUAL.1' as const,gains:{...g.gains}}}:l);
+   const d=changeTemplate(n.draft,{...c,lanes});const fields:Record<string,RawField>={...d.fields};
+   for(const k of ['kp','ki','kd'] as const)fields['/lanes/'+i+'/gainSpec/gains/'+k]={raw:String(g.gains[k]),lastValidSI:g.gains[k],error:null,edited:true};
+   update({confirmation:{kind:'DRAFT',draft:validate(d.template,fields,d.revision,d.lastValid),target:null}});
   }break;
   case 'MOVE_LANE':if(!n.confirmation){
    const c=n.draft.template;if(!Number.isInteger(e.from)||!Number.isInteger(e.to)||e.from<0||e.to<0||e.from>=c.lanes.length||e.to>=c.lanes.length||e.from===e.to)break;
@@ -241,7 +259,7 @@ export function reduceSession(s:Session,e:Event):Transition{
   }break;
   case 'RESTORE_FULL':if(idle())update({presentation:{...n.presentation,subset:null}});break;
   case 'OPEN_PENDING':if(idle()&&n.pending?.evidence&&(n.pending.kind==='IMPORT'||n.pending.evidence.result.lanes.some(l=>l.trace)))update({confirmation:{kind:'OPEN',draft:null,target:null}});break;
-  case 'DISCARD_PENDING':if(idle()){release(n.pending?.evidence?.result);update({pending:null});}break;
+  case 'DISCARD_PENDING':if(idle()){if(n.download.identity===n.pending?.evidence?.identity){release(n.download.bytes);update({download:noDownload});}release(n.pending?.evidence?.result);update({pending:null});}break;
   case 'CLEAR':if(idle()){
    const unexported=e.target!=='PENDING'&&n.committed&&!n.committed.downloaded||e.target!=='COMMITTED'&&n.pending?.evidence&&!n.pending.evidence.downloaded;
    if(unexported)update({confirmation:{kind:'CLEAR',draft:null,target:e.target}});else clear(e.target);

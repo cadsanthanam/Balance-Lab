@@ -50,7 +50,7 @@ describe('Wave 7C draft and transaction state',()=>{
  it('manual source requires explicit blank entry and omitted terms stay zero',()=>{
   let s=prepared();s=dispatch(s,{type:'SOURCE',lane:'lane-1',sourceId:'BL.GAIN.MANUAL.1'});s=dispatch(s,{type:'CONFIRM',yes:true});expect(s.draft.canonical).toBeNull();
   for(const k of ['kp','ki','kd'])s=dispatch(s,{type:'EDIT',path:'/lanes/0/gainSpec/gains/'+k,raw:'2'});
-  expect(s.draft.canonical).not.toBeNull();s=dispatch(s,{type:'MANUAL_TERMS',lane:'lane-1',terms:'P'});s=dispatch(s,{type:'MANUAL_TERMS',lane:'lane-1',terms:'PID'});expect(s.draft.canonical?.lanes[0]?.gainSpec).toEqual({sourceId:'BL.GAIN.MANUAL.1',gains:{kp:2,ki:0,kd:0}});
+  expect(s.draft.canonical).not.toBeNull();s=dispatch(s,{type:'MANUAL_TERMS',lane:'lane-1',terms:'P'});expect(s.draft.fields['/lanes/0/gainSpec/gains/ki']?.disabled).toBe(true);s=dispatch(s,{type:'EDIT',path:'/lanes/0/gainSpec/gains/ki',raw:'9'});expect(s.draft.fields['/lanes/0/gainSpec/gains/ki']?.lastValidSI).toBe(0);s=dispatch(s,{type:'MANUAL_TERMS',lane:'lane-1',terms:'PID'});expect(s.draft.canonical?.lanes[0]?.gainSpec).toEqual({sourceId:'BL.GAIN.MANUAL.1',gains:{kp:2,ki:0,kd:0}});
  });
  it('preview supersession captures Run once; further edits cannot replace snapshot',()=>{
   let s=prepared();s=dispatch(s,{type:'PREVIEW_DUE',revision:0});const token=s.active!.token;

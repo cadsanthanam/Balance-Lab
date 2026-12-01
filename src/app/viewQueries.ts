@@ -1,7 +1,7 @@
 /** BL06 §15–17: bounded read-only projections of admitted traces and owner roots. */
 import type {Result,ExperimentResult,LaneId,TraceStore,WindowId,ComparisonView,CommandInterval,StateSample,Page} from '../core/contracts.js';
 import {sampleAt,pageStates,pageCommands,readSegment} from '../runtime/traceStore.js';
-import {radiansToDegrees} from '../core/units.js';
+import {radiansToDegrees,ticksToSeconds} from '../core/units.js';
 import {denseFromSegment,evaluateCubic} from '../runtime/dense.js';
 import {realRoots,nextUp} from '../runtime/roots.js';
 import {acceptedOverlap} from '../analysis/quadrature.js';
@@ -52,7 +52,7 @@ export async function stateSeries(r:ExperimentResult,id:LaneId,axis:'ANGLE'|'RAT
   const t=findTrace(r,id),start=extent[0],end=Math.min(extent[1],t.terminal.tS),k=axis==='ANGLE'?0:1;
   require(extent.every(Number.isFinite)&&start>=0&&extent[1]<=8&&extent[1]>=start,'Invalid display extent');
   if(start>end)return ok(Object.freeze([]));const at=(s:number)=>point(s,take(sampleAt(t,s)).state[k]);
-  const reserved=new Map<number,PlotPoint>();for(const x of [start,end,2.5,2.75])if(x>=start&&x<=end)reserved.set(x,at(x));
+  const reserved=new Map<number,PlotPoint>();for(const x of [start,end,...t.markers.filter(m=>m.kind==='PULSE_START'||m.kind==='PULSE_END').map(m=>ticksToSeconds(m.tUs))])if(x>=start&&x<=end)reserved.set(x,at(x));
   if(start===end)return ok(Object.freeze([...reserved.values()].map(p=>point(p.timeS,radiansToDegrees(p.value)))));
   const n=Math.floor((2000-reserved.size)/4),out=new Map(reserved);let j=0;
   const add=(p:PlotPoint)=>{const old=out.get(p.timeS);require(!old||old.value===p.value,'Conflicting dense/stored endpoint');out.set(p.timeS,p);};
