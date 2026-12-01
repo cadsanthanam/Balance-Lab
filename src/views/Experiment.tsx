@@ -17,7 +17,7 @@ export function Experiment(props:ViewProps){
  const {session:s,dispatch}=props,r=s.committed?.result;
  return <Workspace configuration={<ConfigFields {...props}><LaneSettings {...props}/></ConfigFields>}>
  <SessionStatus session={s}/>
- {!r?<section className="bl-panel bl-stack"><h2>Initial configuration — not a trajectory</h2>{s.draft.canonical?<><SettingsStrip config={s.draft.canonical}/><div className="bl-lanes" data-count={s.draft.canonical.lanes.length}>{s.draft.canonical.lanes.map(l=><DraftPendulum key={l.laneId} config={s.draft.canonical!} laneId={l.laneId}/>)}</div></>:<p>Invalid configuration. Correct the draft to display its initial pose.</p>}</section>:<><Apparatus key={s.committed!.identity} {...props}/><ReplayControls {...props}/></>}
+ {!r?<section className="bl-panel bl-stack"><h2>Initial configuration — not a trajectory</h2>{s.draft.canonical?<><details><summary>Initial settings and comparison</summary><SettingsStrip config={s.draft.canonical}/></details><div className="bl-lanes bl-initial-lanes" data-count={s.draft.canonical.lanes.length}>{s.draft.canonical.lanes.map(l=><DraftPendulum key={l.laneId} config={s.draft.canonical!} laneId={l.laneId}/>)}</div></>:<p>Invalid configuration. Correct the draft to display its initial pose.</p>}</section>:<><Apparatus key={s.committed!.identity} {...props}/><ReplayControls {...props}/></>}
  <Results {...props} compact/>
  {r&&<><Plots session={s} dispatch={dispatch}/><a href="#analysis">Inspect analysis</a></>}
  <EvidenceActions {...props}/>

@@ -61,7 +61,7 @@ export function SessionStatus({session}:{session:Session}){
   return <div className="bl-stack">
     <p role="status" aria-atomic="true" className="bl-status">{phase}{a?.phase==='SIMULATE'&&milestone!==null?' · '+milestone+'% milestone':''}</p>
     {a?.kind==='START'&&a.phase==='SIMULATE'&&typeof fraction==='number'&&<progress className="bl-progress" aria-label="Simulation progress" max={1} value={fraction}/>}
-    {session.committed&&(settingsDiffer(session)||a?.kind==='START')&&<p className="bl-notice" data-tone="warning">Showing previous committed settings. The draft or active request is separate from these results.</p>}
+    {session.committed&&a?.kind==='START'&&!settingsDiffer(session)&&<p className="bl-notice" data-tone="warning">The active request is separate from the committed results.</p>}
     {session.pending&&<p className="bl-notice" data-tone="warning">Separate {session.pending.kind==='IMPORT'?'import review':'diagnostic'}: {session.pending.detail}. Existing evidence is retained until explicit replacement.</p>}
     {session.notice&&<p className="bl-notice" role={session.pending?.kind==='FAULT'||session.pending?.kind==='REJECTION'?'alert':'status'}>{session.notice}</p>}
   </div>;

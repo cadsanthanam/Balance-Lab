@@ -19,13 +19,20 @@ test('keyboard navigation, semantic labels and default dialog cancel',async({pag
 });
 for(const width of [320,360,390,768,1024,1199,1200,1440,1920]){
  test('viewport '+width+' reflow and navigation',async({page},info)=>{
-  await page.setViewportSize({width,height:width===320?568:width===360?640:width===390?844:900});await page.goto('/');
+  await page.setViewportSize({width,height:width===320?568:width===360?800:width===390?844:900});await page.goto('/');
   for(const route of ['#experiment','#controller','#analysis','#theory']){
    await page.locator('nav[aria-label="Main navigation"] a[href="'+route+'"]').click();await expect(page.locator('nav[aria-label="Main navigation"] a[href="'+route+'"]')).toHaveAttribute('aria-current','page');
    expect(await page.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth)).toBe(true);
   }
   await page.locator('nav a[href="#experiment"]').click();
   await page.screenshot({path:info.outputPath('experiment-'+width+'.png'),fullPage:true});
+  if(width===320||width===360||width===390){
+   await page.evaluate(()=>window.scrollTo(0,0));
+   const run=await page.getByRole('button',{name:'Run experiment',exact:true}).boundingBox();
+   expect(run).not.toBeNull();expect(run!.y+run!.height).toBeLessThanOrEqual(page.viewportSize()!.height);
+   await page.screenshot({path:info.outputPath('first-viewport-'+width+'.png')});
+  }
+  if(width===1440){await page.evaluate(()=>window.scrollTo(0,0));const cards=page.locator('.bl-initial-lanes figure');await expect(cards).toHaveCount(4);for(const card of await cards.all()){const bounds=await card.boundingBox();expect(bounds).not.toBeNull();expect(bounds!.y+bounds!.height).toBeLessThanOrEqual(900);}await page.screenshot({path:info.outputPath('first-viewport-1440.png')});}
  });
 }
 

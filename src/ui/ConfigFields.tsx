@@ -48,7 +48,7 @@ export function ConfigFields({session,dispatch,now,children}:{session:Session;di
         {LESSONS.map(l=><option key={l.id} value={l.id}>{l.id} · {l.title}</option>)}
       </select>
     </div>
-    <p><strong>{lesson.question}</strong></p>
+    <p className="bl-lesson-question"><strong>{lesson.question}</strong></p>
     <dl className="bl-draft-summary bl-small" aria-label="Draft settings summary">{FIELDS.map((f,i)=>{const v=d.fields[f.path];return <div key={f.path}><dt>{['Mass','Position','Tilt','Pulse','Torque cap'][i]}</dt><dd>{v?.error?'Invalid':(v?.raw??'Unavailable')+' '+f.unit}</dd></div>;})}</dl>
     <div className="bl-actions bl-run-actions">
       <button type="submit" className="bl-primary" disabled={locked} aria-disabled={blocked} aria-describedby={issue?'bl-config-error':locked?'bl-config-lock':undefined}>Run experiment</button>
