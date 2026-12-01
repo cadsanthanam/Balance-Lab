@@ -239,3 +239,32 @@ async function validateMembers(files:ReadonlyMap<string,Uint8Array>,ctx:Evidence
 export async function importEvidence(bytes:Uint8Array,ctx:EvidenceContext,h:CsvHooks={}):Promise<Result<ImportedEvidence>>{
  try{cancel(h);return {ok:true,value:await validateMembers(await unpackEvidence(bytes,ctx,h),ctx,h)};}catch(e){return evidenceFailure(e);}
 }
+
+/** In-memory structured-clone ingress. Same owner checks as archive import, no ZIP round trip. */
+export async function admitWireEvidence(input:unknown,ctx:EvidenceContext,h:CsvHooks={}):Promise<Result<ExperimentResult>>{
+ try{
+  cancel(h);keys(input,'requestId requestHash reproductionHash config resolvedExperiment lanes comparisonStatus diagnostics engineBuildId analysisStatus analysisDiagnostic');
+  const source=input as unknown as ExperimentResult;
+  check(Array.isArray(source.lanes)&&source.lanes.length>=1&&source.lanes.length<=4,'Invalid lane population');
+  const {lanes:original,...meta}=source;
+  for(const l of original)keys(l,'laneId preflight executionStatus terminalReason executionDiagnostic trace stability metrics initialSettling recovery analysisStatus analysisDiagnostic');
+  const projection:Manifest={...meta,schemaId:'BL.EVIDENCE.1',schemaVersion:'1.0.0',baselineManifestSha256:ctx.baselineManifestSha256,artifactManifestSha256:ctx.artifactManifestSha256,environment:EMPTY_ENV,view:null,members:[],lanes:original.map(l=>({laneId:l.laneId,hasTrace:l.trace!==null,preflight:l.preflight,stability:l.stability}))};
+  // Metadata-only schema projection: no members are read or represented as actual evidence.
+  const m=parseManifest(decodeJson(json({...projection,members:expectedPaths(projection).filter(p=>p!=='manifest.json').map(path=>({path,bytes:0,sha256:sha256(new Uint8Array()),mediaType:mediaType(path)}))})),ctx);
+  await verifyPreflight(m,ctx,h);const lanes:LaneResult[]=[];
+  for(const [i,l] of original.entries()){
+   await checkpoint(h);const header=parseLaneHeader(decodeJson(json(laneHeader(l))),m,i),metrics=parseMetrics(decodeJson(json(metricRecord(l))),header);
+   let trace:TraceStore|null=null;
+   if(l.trace){const t=l.trace;keys(t as unknown,'header counts states segments commandNumbers commandFlags markers terminal eventDiagnostics');
+    trace=parseTrace(header,{states:t.states,segments:t.segments,commandNumbers:t.commandNumbers,commandFlags:t.commandFlags},decodeJson(json(t.markers)),decodeJson(json(t.terminal)));
+   }
+   lanes.push({...l,...metrics,trace});
+  }
+  check(source.comparisonStatus===(m.resolvedExperiment===null?'REJECTED':lanes.every(l=>l.executionStatus==='TERMINATED')?'COMPLETE':'INCOMPLETE'),'Comparison disposition mismatch');
+  if(m.resolvedExperiment===null)check(m.analysisStatus==='NOT_APPLICABLE'&&lanes.every(l=>l.executionStatus==='NOT_EXECUTED'),'Rejected experiment contains execution');
+  else check(m.analysisStatus!=='NOT_APPLICABLE'&&(m.analysisStatus!=='COMPLETE'||lanes.every(l=>l.analysisStatus==='COMPLETE'||l.analysisStatus==='NOT_APPLICABLE'))&&(m.analysisStatus!=='NOT_RUN'||lanes.every(l=>l.analysisStatus==='NOT_RUN'||l.analysisStatus==='NOT_APPLICABLE')),'Analysis disposition mismatch');
+  const selected=lanes.map(l=>l.trace);
+  for(const l of lanes)if(l.trace){cancel(h);const fresh=await analyzeTrace(l.trace,selected,h);cancel(h);verifyMetrics(metricRecord(l),fresh);}
+  return {ok:true,value:freeze({...meta,lanes})};
+ }catch(e){return evidenceFailure(e);}
+}

@@ -126,3 +126,55 @@ describe('Wave 7A staged worker protocol',()=>{
   expect(correlateResponse(1,1,a,{...e,type:'CANCELLED',payload:{result:null}}).kind).toBe('INGRESS');
  });
 });
+
+// Actual MessagePort task delivery and transfer detachment; browser Worker entry
+// and device timing are qualified separately from this host/client fixture.
+import {createEngineHost} from '../../src/workers/engine.worker.js';
+import {WorkerClient} from '../../src/app/workerClient.js';
+import type {WorkerHandle} from '../../src/app/workerClient.js';
+import type {WorkerOutput,ExperimentResult} from '../../src/core/contracts.js';
+import {traceBuffers} from '../../src/workers/protocol.js';
+function portFixture(transform?:(v:WorkerOutput)=>WorkerOutput,alterInput?:(v:unknown)=>unknown){
+ const detached:boolean[]=[],sent:WorkerOutput['type'][]=[];let count=0;
+ const factory=()=>{
+  count++;const {port1,port2}=new MessageChannel();
+  const handle={onmessage:null,onerror:null,onmessageerror:null,postMessage:(v:unknown,t:Transferable[])=>port1.postMessage(v,t),terminate:()=>{host.dispose();port1.close();port2.close();}} as unknown as WorkerHandle;
+  const host=createEngineHost({post:(v,t)=>{sent.push(v.type);port2.postMessage(transform?transform(v):v,t);detached.push(...t.map(b=>b.byteLength===0));},close:()=>port2.close(),fatal:()=>port2.close()},ctx,h);
+  port2.onmessage=e=>host.receive(alterInput?alterInput(e.data):e.data);port1.onmessage=e=>handle.onmessage?.call(handle as Worker,e);return handle;
+ };
+ return {client:new WorkerClient(ctx,factory),detached,sent,created:()=>count};
+}
+function resultOf(v:Result<WorkerOutput>):ExperimentResult{const r=get(v);if(r.type!=='RESULT'&&r.type!=='IMPORT_RESULT')throw Error('Expected result: '+JSON.stringify(r));return r.payload.result;}
+const tiltConfig=()=>config({theta0Rad:25*Math.PI/180,capNm:2,comparisonFactor:'MANUAL_GAINS',lanes:[{laneId:'lane-1',gainSpec:manual(0),antiWindup:'CONDITIONAL'},{laneId:'lane-2',gainSpec:manual(.1),antiWindup:'CONDITIONAL'},{laneId:'lane-3',gainSpec:manual(.2),antiWindup:'CONDITIONAL'}]});
+describe('Wave 7B asynchronous worker host and client',()=>{
+ it('preview, sequential run, subset, ZIP round trip and transfer ownership',async()=>{
+  const f=portFixture(),c=f.client;try{
+   const b=binding(tiltConfig()),p=get(await c.preview(b,7));expect(p.type).toBe('PREVIEW_RESULT');expect(c.retainedCount).toBe(0);
+   const r=resultOf(await c.start(b)),buf=get(traceBuffers(r)),lengths=buf.map(x=>x.byteLength);expect(r.comparisonStatus).toBe('COMPLETE');expect(buf.length).toBe(12);expect(f.detached.every(Boolean)).toBe(true);
+   const view=get(await c.subset(r,['lane-1','lane-3']));if(view.type!=='SUBSET_RESULT')throw Error('Expected subset: '+JSON.stringify(view));expect(view.payload.view.laneIds).toEqual(['lane-1','lane-3']);expect(buf.map(x=>x.byteLength)).toEqual(lengths);
+   const zip=get(await c.export(r,view.payload.view));if(zip.type!=='EXPORT_RESULT')throw Error('Expected export: '+JSON.stringify(zip));expect(zip.payload.bytes.byteLength).toBeGreaterThan(22);expect(buf.map(x=>x.byteLength)).toEqual(lengths);
+   const copy=zip.payload.bytes.slice(0);expect((await c.start(b)).ok).toBe(false);c.release(zip.payload.bytes);
+   const imported=resultOf(await c.import(copy));expect(copy.byteLength).toBe(0);expect(imported.reproductionHash).toBe(r.reproductionHash);expect(c.retainedCount).toBe(2);
+   expect((await c.subset(r,['lane-1','lane-3'])).ok).toBe(false);expect(buf.map(x=>x.byteLength)).toEqual(lengths);expect(f.detached.every(Boolean)).toBe(true);
+   c.release(imported);c.release(r);expect(c.retainedCount).toBe(0);expect(f.created()).toBe(1);
+  }finally{c.dispose();}
+ },180000);
+ it('actual queued preview cancellation, one terminal, then retry',async()=>{
+  const f=portFixture(),c=f.client;try{const b=binding(),p=c.preview(b,1);c.cancel();const v=get(await p);expect(v.type).toBe('CANCELLED');expect(f.sent.filter(t=>t==='CANCELLED').length).toBe(1);expect(get(await c.preview(b,2)).type).toBe('PREVIEW_RESULT');}finally{c.dispose();}
+ },180000);
+ it('malformed matching output faults while earlier retained evidence survives',async()=>{
+  let corrupt=false;const f=portFixture(v=>{if(corrupt&&v.type==='PREVIEW_RESULT')return {...v,payload:{...v.payload,draftRevision:999}};return v;});const c=f.client;
+  try{const b=binding(tiltConfig()),r=resultOf(await c.start(b)),lengths=get(traceBuffers(r)).map(x=>x.byteLength);corrupt=true;expect(await c.preview(b,1)).toMatchObject({ok:false,code:'ENGINE_FAULT'});expect(c.retainedCount).toBe(1);expect(get(traceBuffers(r)).map(x=>x.byteLength)).toEqual(lengths);corrupt=false;expect(get(await c.preview(b,2)).type).toBe('PREVIEW_RESULT');expect(f.created()).toBe(2);}finally{c.dispose();}
+ },180000);
+ it('worker revalidates incoming clone metrics and rejects tampered numeric evidence',async()=>{
+  const f=portFixture(undefined,v=>{const m=v as {type:string;payload?:{source?:ExperimentResult}};if(m.type==='SUBSET'&&m.payload?.source){const rows=m.payload.source.lanes[0]!.metrics as unknown as {value:number|null;status:string}[];const r=rows.find(x=>x.status==='VALID');if(r)r.value=999;}return v;});const c=f.client;
+  try{const r=resultOf(await c.start(binding(tiltConfig()))),before=r.lanes[0]!.metrics[0]!.value;const v=get(await c.subset(r,['lane-1','lane-3']));expect(v.type).toBe('FAULT');expect(r.lanes[0]!.metrics[0]!.value).toBe(before);expect(c.retainedCount).toBe(1);}finally{c.dispose();}
+ },180000);
+ it('aliased numeric backing rejected prior to clone or transfer',async()=>{
+  const f=portFixture(),c=f.client;try{const r=resultOf(await c.start(binding(tiltConfig()))),t=r.lanes[0]!.trace!;expect(traceBuffers({...r,lanes:[{...r.lanes[0]!,trace:{...t,segments:t.states}}]}).ok).toBe(false);expect(traceBuffers({...r,lanes:[r.lanes[0],r.lanes[0]]}).ok).toBe(false);}finally{c.dispose();}
+ },180000);
+ it('foreground watchdog terminates a nonresponding worker with no invented result',async()=>{
+  let terminated=0;const c=new WorkerClient(ctx,()=>({onmessage:null,onerror:null,onmessageerror:null,postMessage:()=>{},terminate:()=>{terminated++;}} as unknown as WorkerHandle));
+  try{const p=c.start(binding());c.cancel();expect(await p).toMatchObject({ok:false,code:'ENGINE_FAULT'});expect(terminated).toBe(1);expect(c.retainedCount).toBe(0);}finally{c.dispose();}
+ },10000);
+});

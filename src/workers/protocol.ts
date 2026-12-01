@@ -83,3 +83,26 @@ export function correlateResponse(senderGeneration:number,currentGeneration:numb
  try{const e=envelope(message,c.value);require(families[active.type].includes(e.type),'Response family mismatch');return {kind:'INGRESS',envelope:Object.freeze({...e,payload:outputPayload(e.type,e.payload,active.type)})};}
  catch(e){return {kind:'FAULT',detail:e instanceof Error?e.message:'Malformed matching response'};}
 }
+
+/** Bounded numeric ownership inspection before any clone, transfer or semantic walk. */
+export function traceBuffers(value:unknown):Result<readonly ArrayBuffer[]>{
+ try{
+  const ls=data(value,'lanes');require(Array.isArray(ls)&&Object.getPrototypeOf(ls)===Array.prototype&&ls.length>=1&&ls.length<=4&&Reflect.ownKeys(ls).length===ls.length+1,'Invalid lane population');
+  const buffers=new Set<ArrayBuffer>();let total=0;
+  for(let i=0;i<ls.length;i++){const d=Object.getOwnPropertyDescriptor(ls,String(i));require(d&&'value' in d&&d.enumerable,'Invalid lane record');const t=data(d.value,'trace');if(t===null)continue;let size=0;
+   for(const k of ['states','segments','commandNumbers','commandFlags']){
+    const a=data(t,k),expected=k==='commandFlags'?Uint8Array.prototype:Float64Array.prototype;
+    require(ArrayBuffer.isView(a)&&Object.getPrototypeOf(a)===expected&&a.buffer instanceof ArrayBuffer&&a.byteOffset===0&&a.byteLength===a.buffer.byteLength&&!buffers.has(a.buffer),'Invalid or aliased trace backing');
+    buffers.add(a.buffer);size+=a.buffer.byteLength;
+   }
+   require(size<=8*1024*1024,'Lane trace capacity exceeded');total+=size;
+  }
+  require(total<=32*1024*1024,'Experiment trace capacity exceeded');return ok(Object.freeze([...buffers]));
+ }catch(e){return bad(e instanceof Error?e.message:'Invalid trace ownership','INVALID_EVIDENCE');}
+}
+export function sourceIdentity(value:unknown):Result<string>{
+ try{const requestId=data(value,'requestId'),requestHash=data(value,'requestHash'),reproductionHash=data(value,'reproductionHash'),engineBuildId=data(value,'engineBuildId');
+  require(text(requestId,128)&&isSha256(requestHash)&&(reproductionHash===null||isSha256(reproductionHash))&&isSha256(engineBuildId),'Invalid evidence identity');
+  return hash({requestId,requestHash,reproductionHash,engineBuildId});
+ }catch(e){return bad(e instanceof Error?e.message:'Invalid evidence identity','INVALID_EVIDENCE');}
+}
