@@ -85,3 +85,18 @@ export function heldSeries(r:ExperimentResult,id:LaneId,key:'rawNm'|'appliedNm'|
   require(out.length<=3200,'Held command point cap');return ok(Object.freeze(out));
  }catch(e){return error(e);}
 }
+
+
+/** Metadata-only projection: none of the four mutable numerical columns escape here. */
+export function evidenceMetadata(r:ExperimentResult){
+ const {lanes,...meta}=r;
+ return Object.freeze({...meta,lanes:Object.freeze(lanes.map(({trace,...l})=>Object.freeze({...l,hasTrace:trace!==null,terminal:trace?.terminal??null,counts:trace?.counts??null,runId:trace?.header.runId??null})))});
+}
+export function eligibleSubsetLanes(r:ExperimentResult):readonly LaneId[]{
+ return Object.freeze(r.lanes.filter(l=>l.trace&&l.executionStatus==='TERMINATED'&&(l.terminalReason==='HORIZON_REACHED'||l.terminalReason==='TILT_LIMIT')&&l.trace.terminal.tS>0).map(l=>l.laneId));
+}
+export function snapshotDescription(r:ExperimentResult,id:LaneId,time:number):Result<string>{
+ const q=snapshot(r,id,time);if(!q.ok)return q;
+ const v=q.value,c=v.currentCommand?.transaction;
+ return ok(id+', accepted time '+v.timeS+' seconds, angle '+v.thetaDeg+' degrees, angular rate '+v.omegaDegS+' degrees per second. '+(v.ended?'Terminal '+v.terminalReason+'. No current command or disturbance.':c?'Applied torque '+c.appliedNm+' newton metres, disturbance '+v.currentDisturbanceNm+' newton metres.':'Current command unavailable.'));
+}

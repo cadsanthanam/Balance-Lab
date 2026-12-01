@@ -268,3 +268,18 @@ export async function admitWireEvidence(input:unknown,ctx:EvidenceContext,h:CsvH
   return {ok:true,value:freeze({...meta,lanes})};
  }catch(e){return evidenceFailure(e);}
 }
+
+
+/** Only for a locally generated, digest-checked export. Extract the already
+ * worker-encoded summary member, not a second encoding or full archive unpack.
+ * The UI must retain the source ZIP lease until this operation returns. */
+export async function extractGeneratedSummary(bytes:ArrayBuffer,h:CsvHooks={}):Promise<Result<ExportedEvidence>>{
+ try{
+  const input=new Uint8Array(bytes),entries=directory(input),e=entries.find(x=>x.name==='summary.csv');
+  check(e,'Missing generated summary');capacity(e.size<=512*1024,'Summary exceeds presentation budget');
+  const raw=await extract(input,e,h);
+  await decodeCsv(raw,CSV_HEADERS.summary,344,()=>{},h);
+  const compact=raw.slice();
+  return {ok:true,value:Object.freeze({bytes:compact,filename:'summary.csv',sha256:sha256(compact)})};
+ }catch(e){return evidenceFailure(e);}
+}
