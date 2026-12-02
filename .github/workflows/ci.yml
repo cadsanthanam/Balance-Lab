@@ -152,14 +152,14 @@ jobs:
           assert wave8c <= {x['path'] for x in manifest if int(x['wave'])==8}
           wave8d={'src/main.tsx','src/app/App.tsx','playwright.config.ts','tests/e2e/lab.spec.ts','tests/e2e/accessibility.spec.ts'}
           assert wave8a | wave8b | wave8c | wave8d == {x['path'] for x in manifest if int(x['wave'])==8}
-          wave9a={'scripts/buildOffline.mjs','tests/e2e/offline.spec.ts'}
+          wave9a={'scripts/buildOffline.mjs','tests/e2e/offline.spec.ts','scripts/verifyRelease.mjs'}
           assert wave9a <= {x['path'] for x in manifest if int(x['wave'])==9}
           expected={x['path'] for x in manifest if int(x['wave'])<=4} | wave5a | wave6a | wave7a | wave8a | wave8b | wave8c | wave8d | wave9a
           actual=set(subprocess.check_output(['git','ls-files','-z']).decode().strip('\x00').split('\x00'))
           missing=expected-actual
           assert not actual-expected, sorted(actual-expected)
           assert not missing,sorted(missing)
-          pathlib.Path('evidence/wave4/scope.json').write_text(json.dumps({'candidateOnly':True,'scope':'Wave 4 + Wave 5 + explicit Wave 6A–6E and Wave 7A–7C and Wave 8A–8F-R3 and private Wave 9A paths','gates':'OPEN','missing':sorted(missing),'tracked':len(actual)}))
+          pathlib.Path('evidence/wave4/scope.json').write_text(json.dumps({'candidateOnly':True,'scope':'Wave 4 + Wave 5 + explicit Wave 6A–6E and Wave 7A–7C and Wave 8A–8F-R3 and private Wave 9A–9C-A paths','gates':'OPEN','missing':sorted(missing),'tracked':len(actual)}))
           PY
       - name: Locked JavaScript installation
         id: jsinstall
@@ -288,6 +288,39 @@ jobs:
           .venv/bin/python -m pip check | tee evidence/wave4/pip-check.txt
           PYTHONPATH=research .venv/bin/python -m pytest -q research/tests/test_reference.py research/tests/test_metrics.py research/tests/test_learning.py 2>&1 | tee evidence/wave4/python-tests.txt
           PYTHONPATH=research .venv/bin/python research/generate_reference.py --output evidence/wave4/regenerated-smoke.json
+      - name: Capture current candidate supply-chain evidence (not release approval)
+        if: always() && steps.jsinstall.outcome == 'success'
+        run: |
+          set -euo pipefail
+          mkdir -p evidence/wave4
+          npm sbom --sbom-format=cyclonedx > evidence/wave4/npm-sbom.json
+          npm ls --all --json > evidence/wave4/npm-tree.json
+          test -x .venv/bin/python
+          .venv/bin/python -m pip inspect --local > evidence/wave4/pip-inspect.json
+          # Preserve response and exit code even when registry findings block the job.
+          set +e
+          npm audit --package-lock-only --json --audit-level=high > evidence/wave4/npm-audit.json 2> evidence/wave4/npm-audit-stderr.txt
+          code=$?
+          set -e
+          printf '%s\n' "$code" > evidence/wave4/npm-audit-exit.txt
+          python - <<'PY'
+          import json,pathlib,urllib.request
+          root=pathlib.Path('evidence/wave4')
+          rows=[line.split()[0].split('==') for line in pathlib.Path('research/requirements.lock.txt').read_text().splitlines() if line.strip()]
+          body={'queries':[{'package':{'ecosystem':'PyPI','name':n},'version':v} for n,v in rows]}
+          (root/'python-osv-request.json').write_text(json.dumps(body))
+          try:
+              request=urllib.request.Request('https://api.osv.dev/v1/querybatch',data=json.dumps(body).encode(),headers={'Content-Type':'application/json'})
+              with urllib.request.urlopen(request,timeout=60) as response: data=json.load(response)
+              (root/'python-osv.json').write_text(json.dumps(data))
+          except Exception as exc:
+              (root/'python-osv-error.txt').write_text(str(exc))
+              raise
+          assert isinstance(data.get('results'),list) and len(data['results'])==len(rows),'Incomplete OSV response'
+          assert all(isinstance(r,dict) and set(r)<= {'vulns'} and not r.get('vulns') for r in data['results']),'Python advisories need owner review'
+          PY
+          node --input-type=module -e "import fs from 'node:fs';import assert from 'node:assert/strict';const a=JSON.parse(fs.readFileSync('evidence/wave4/npm-audit.json','utf8'));assert(!a.error&&a.metadata?.vulnerabilities&&Number.isInteger(a.metadata.vulnerabilities.high)&&Number.isInteger(a.metadata.vulnerabilities.critical));assert.equal(a.metadata.vulnerabilities.high+a.metadata.vulnerabilities.critical,0,'High/critical advisories need owner review')"
+          test "$code" = 0
       - name: Development-only dataset generation and all-row target parity
         if: always() && steps.jsinstall.outcome == 'success'
         env:
@@ -540,6 +573,13 @@ jobs:
           set -euo pipefail
           mkdir -p evidence/wave9-offline
           npm run build:offline -- --candidate 2>&1 | tee evidence/wave9-offline/build.txt
+      - name: Verify exact private distribution identity, size, CSP and negative fixtures
+        if: always() && steps.browserbuild.outcome == 'success'
+        run: |
+          set -euo pipefail
+          node scripts/verifyRelease.mjs --candidate --negative-fixtures 2>&1 | tee evidence/wave8-browser/package-verification.txt
+          if node scripts/verifyRelease.mjs --release > evidence/wave8-browser/release-verifier-refusal.txt 2>&1; then exit 1; fi
+          grep -q 'Public release prohibited' evidence/wave8-browser/release-verifier-refusal.txt
       - name: Install pinned Playwright engines and execute real browser tests
         if: always() && steps.browserbuild.outcome == 'success'
         run: |
@@ -653,6 +693,13 @@ jobs:
           set -euo pipefail
           mkdir -p evidence/wave9-offline
           npm run build:offline -- --candidate 2>&1 | tee evidence/wave9-offline/build.txt
+      - name: Verify exact private distribution identity, size, CSP and negative fixtures
+        if: always() && steps.browserbuild.outcome == 'success'
+        run: |
+          set -euo pipefail
+          node scripts/verifyRelease.mjs --candidate --negative-fixtures 2>&1 | tee evidence/wave8-browser/package-verification.txt
+          if node scripts/verifyRelease.mjs --release > evidence/wave8-browser/release-verifier-refusal.txt 2>&1; then exit 1; fi
+          grep -q 'Public release prohibited' evidence/wave8-browser/release-verifier-refusal.txt
       - name: Preserve actual candidate source and diagnostic build
         if: always()
         run: |
