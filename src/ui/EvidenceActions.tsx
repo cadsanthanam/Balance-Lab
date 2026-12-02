@@ -1,5 +1,6 @@
 /** BL06 §14/17, BL07 §14: explicit evidence transactions and local file handoff. */
-import {useEffect,useState} from 'react';
+import {useEffect,useState,memo} from 'react';
+import {sameNonReplay} from '../app/session.js';
 import type {RenderSession as Session} from '../app/session.js';
 import {evidenceMetadata} from '../app/viewQueries.js';
 import {ZIP_BYTE_LIMIT} from '../workers/protocol.js';
@@ -36,7 +37,7 @@ function Review({session:s,dispatch}:ViewProps){
  <div className="bl-actions">{e&&(p.kind==='IMPORT'||r?.lanes.some(l=>l.hasTrace))&&<button type="button" disabled={s.active!==null||s.confirmation!==null} onClick={()=>dispatch({type:'OPEN_PENDING'})}>{p.kind==='IMPORT'?'Open imported evidence':'Open diagnostic result'} (confirm)</button>}<button type="button" disabled={s.active!==null||s.confirmation!==null} onClick={()=>dispatch({type:'DISCARD_PENDING'})}>Discard pending evidence</button></div>
  </section>;
 }
-export function EvidenceActions(props:ViewProps){
+function EvidenceActionsBody(props:ViewProps){
  const {session:s,dispatch,now}=props,e=s.committed,p=s.pending?.evidence,locked=s.active!==null||s.pendingRun!==null||s.confirmation!==null,held=s.download.bytes!==null;
  const two=!!e&&!!p,canExport=!locked&&!held&&!two;
  const [fileError,setFileError]=useState<string|null>(null);
@@ -57,3 +58,5 @@ export function EvidenceActions(props:ViewProps){
  <DownloadLink {...props}/><Review {...props}/>
  </section>;
 }
+
+export const EvidenceActions=memo(EvidenceActionsBody,(a,b)=>a.dispatch===b.dispatch&&a.now===b.now&&sameNonReplay(a.session,b.session));

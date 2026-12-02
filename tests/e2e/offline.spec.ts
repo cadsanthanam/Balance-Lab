@@ -93,17 +93,26 @@ test('Wave 9B: hosted and offline classical responsiveness, cancellation and rep
  async function observe(p:Page,distribution:string){
   const browserIdentity=await p.evaluate(()=>({userAgent:navigator.userAgent,hardwareConcurrency:navigator.hardwareConcurrency,visibility:document.visibilityState}));
   const resource=()=>p.evaluate(()=>JSON.parse(document.documentElement.dataset.blResources??'null') as {totalBoundBytes:number;traceBytes:number;traceSets:number});
-  const ready=await p.evaluate(()=>performance.now());
   await expect(p.getByRole('heading',{name:'Experiment',exact:true})).toBeVisible();
-  const usableMs=await p.evaluate(t=>performance.now()-t,ready);
+  const navigationToHeadingMs=await p.evaluate(()=>performance.now());
+  // Long tasks are optional in browsers. Unsupported is never reported as zero.
+  const longTaskSupported=await p.evaluate(()=>PerformanceObserver.supportedEntryTypes.includes('longtask'));
+  const longTaskCollector=longTaskSupported?await p.evaluateHandle(()=>{const entries:{startTime:number;duration:number}[]=[];const observer=new PerformanceObserver(list=>{for(const x of list.getEntries())if(entries.length<4096)entries.push({startTime:x.startTime,duration:x.duration});});observer.observe({type:'longtask',buffered:true});return {entries,observer};}):null;
   await selectSingleClassical(p);
   await p.getByLabel('Initial tilt (°)',{exact:true}).fill('0');await p.getByLabel('Disturbance torque (N·m)',{exact:true}).fill('0');
-  const start=await p.evaluate(()=>performance.now());await p.getByRole('button',{name:'Run experiment'}).click();
-  await expect(p.getByRole('heading',{name:'Accepted trajectory · EXP-07'})).toBeVisible({timeout:120000});
-  const runObservedMs=await p.evaluate(t=>performance.now()-t,start);
+  const runSamplesMs:number[]=[];
+  for(let i=0;i<3;i++){
+   const start=await p.evaluate(()=>performance.now());await p.getByRole('button',{name:'Run experiment'}).click();
+   await expect(p.getByRole('button',{name:'Cancel operation',exact:true})).toBeVisible();
+   await expect(p.getByRole('button',{name:'Cancel operation',exact:true})).not.toBeVisible({timeout:120000});
+   await expect(p.getByRole('heading',{name:'Accepted trajectory · EXP-07'})).toBeVisible({timeout:120000});
+   runSamplesMs.push(await p.evaluate(t=>performance.now()-t,start));
+  }
+  const sorted=runSamplesMs.slice().sort((a,b)=>a-b),medianMs=sorted[1]!,p95Ms=sorted[1]!+.9*(sorted[2]!-sorted[1]!);
   const retained=await resource();expect(retained.traceBytes).toBeGreaterThan(0);expect(retained.totalBoundBytes).toBeLessThanOrEqual(192*1024*1024);
   await p.getByRole('button',{name:'Play',exact:true}).click();
-  const frameIntervalsMs=await p.evaluate(()=>new Promise<number[]>(resolve=>{const samples:number[]=[];let last:number|null=null;function frame(t:number){if(last!==null)samples.push(t-last);last=t;if(samples.length===30)resolve(samples);else requestAnimationFrame(frame);}requestAnimationFrame(frame);}));
+  const replayObservation=await p.evaluate(()=>new Promise<{frameIntervalsMs:number[];commitIntervalsMs:number[]}>(resolve=>{const frameIntervalsMs:number[]=[],commitIntervalsMs:number[]=[];let last:number|null=null,commit:number|null=null;const root=document.documentElement;const observer=new MutationObserver(()=>{const t=performance.now();if(commit!==null)commitIntervalsMs.push(t-commit);commit=t;});observer.observe(root,{attributes:true,attributeFilter:['data-bl-replay-commit']});function frame(t:number){if(last!==null)frameIntervalsMs.push(t-last);last=t;if(frameIntervalsMs.length===60){observer.disconnect();resolve({frameIntervalsMs,commitIntervalsMs});}else requestAnimationFrame(frame);}requestAnimationFrame(frame);}));
+  expect(replayObservation.commitIntervalsMs.length).toBeGreaterThan(0);
   await p.getByRole('button',{name:'Pause',exact:true}).click();
   await p.getByLabel('Maximum solver step (ms)',{exact:true}).selectOption('250');
   const run=p.getByRole('button',{name:'Run experiment'});await run.click();
@@ -114,7 +123,9 @@ test('Wave 9B: hosted and offline classical responsiveness, cancellation and rep
   const cancelStart=await p.evaluate(()=>performance.now());await cancel.click();await expect(cancel).not.toBeVisible({timeout:15000});
   const cancelObservedMs=await p.evaluate(t=>performance.now()-t,cancelStart);
   const final=await resource();expect(final.traceSets).toBeLessThanOrEqual(2);expect(final.totalBoundBytes).toBeLessThanOrEqual(192*1024*1024);
-  samples.push({distribution,browserIdentity,usableMs,runObservedMs,inputObservedMs,cancelObservedMs,frameIntervalsMs,retained,final,scope:'single classical lane, CI automation observations only; no physical device or full owner performance pass'});
+  const longTasks=longTaskCollector?await longTaskCollector.evaluate(x=>{x.observer.disconnect();return x.entries;}):null;
+  await longTaskCollector?.dispose();
+  samples.push({distribution,browserIdentity,navigationToHeadingMs,runSamplesMs,medianMs,p95Ms,inputObservedMs,cancelObservedMs,replayObservation,longTaskSupported,longTasks,retained,final,scope:'three single classical lane runs; observed automation/DOM commits, not paint or physical-device qualification'});
  }
  try{
   await page.goto('/');await observe(page,'HOSTED');

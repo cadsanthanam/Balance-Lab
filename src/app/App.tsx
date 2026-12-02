@@ -64,6 +64,8 @@ export function App({controller,version}:{controller:SessionController;version:s
  useEffect(()=>{const r=s.committed?.result;if(!r||s.replay.status!=='PLAYING')return;for(const l of r.lanes)if(l.trace){const q=snapshot(r,l.laneId,s.replay.cursorS);if(!q.ok){dispatch({type:'REPLAY',event:{type:'QUERY_ERROR',detail:q.detail}});break;}}},[s.committed?.result,s.replay.status,s.replay.cursorS,dispatch]);
  // Diagnostic snapshot contains only byte counts, never trace contents. Separate from browser heap.
  useLayoutEffect(()=>{const root=document.documentElement;root.dataset.blResources=JSON.stringify(controller.resources);return ()=>{delete root.dataset.blResources;};},[controller,s.active,s.committed,s.pending,s.download]);
+ // A committed DOM update is measurable, but is not a guarantee of a painted frame.
+ useLayoutEffect(()=>{document.documentElement.dataset.blReplayCommit=String(s.replay.cursorS);},[s.replay.cursorS]);
  const View=views[s.presentation.route];
  return <Shell session={s} version={version} onCancel={()=>dispatch({type:'CANCEL'})}><View session={s} dispatch={dispatch} now={now}/><Confirm session={s} dispatch={dispatch}/></Shell>;
 }

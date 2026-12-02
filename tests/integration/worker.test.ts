@@ -130,19 +130,21 @@ describe('Wave 7A staged worker protocol',()=>{
 // Actual MessagePort task delivery and transfer detachment; browser Worker entry
 // and device timing are qualified separately from this host/client fixture.
 import {createEngineHost} from '../../src/workers/engine.worker.js';
+import type {WorkerResourceObservation} from '../../src/workers/engine.worker.js';
+import {OperationBuffers,BufferLimitError} from '../../src/runtime/traceStore.js';
 import {WorkerClient} from '../../src/app/workerClient.js';
 import type {WorkerHandle} from '../../src/app/workerClient.js';
 import type {WorkerOutput,ExperimentResult} from '../../src/core/contracts.js';
 import {traceBuffers} from '../../src/workers/protocol.js';
 function portFixture(transform?:(v:WorkerOutput)=>WorkerOutput,alterInput?:(v:unknown)=>unknown){
- const detached:boolean[]=[],sent:WorkerOutput['type'][]=[];let count=0;
+ const detached:boolean[]=[],sent:WorkerOutput['type'][]=[],observations:WorkerResourceObservation[]=[];let count=0;
  const factory=()=>{
   count++;const {port1,port2}=new MessageChannel();
   const handle={onmessage:null,onerror:null,onmessageerror:null,postMessage:(v:unknown,t:Transferable[])=>port1.postMessage(v,t),terminate:()=>{host.dispose();port1.close();port2.close();}} as unknown as WorkerHandle;
-  const host=createEngineHost({post:(v,t)=>{sent.push(v.type);port2.postMessage(transform?transform(v):v,t);detached.push(...t.map(b=>b.byteLength===0));},close:()=>port2.close(),fatal:()=>port2.close()},ctx,h);
+  const host=createEngineHost({post:(v,t)=>{sent.push(v.type);port2.postMessage(transform?transform(v):v,t);detached.push(...t.map(b=>b.byteLength===0));},close:()=>port2.close(),fatal:()=>port2.close(),observeResources:r=>observations.push(r)},ctx,h);
   port2.onmessage=e=>host.receive(alterInput?alterInput(e.data):e.data);port1.onmessage=e=>handle.onmessage?.call(handle as Worker,e);return handle;
  };
- return {client:new WorkerClient(ctx,factory),detached,sent,created:()=>count};
+ return {client:new WorkerClient(ctx,factory),detached,sent,observations,created:()=>count};
 }
 function resultOf(v:Result<WorkerOutput>):ExperimentResult{const r=get(v);if(r.type!=='RESULT'&&r.type!=='IMPORT_RESULT')throw Error('Expected result: '+JSON.stringify(r));return r.payload.result;}
 const tiltConfig=()=>config({theta0Rad:25*Math.PI/180,capNm:2,comparisonFactor:'MANUAL_GAINS',lanes:[{laneId:'lane-1',gainSpec:manual(0),antiWindup:'CONDITIONAL'},{laneId:'lane-2',gainSpec:manual(.1),antiWindup:'CONDITIONAL'},{laneId:'lane-3',gainSpec:manual(.2),antiWindup:'CONDITIONAL'}]});
@@ -158,6 +160,7 @@ describe('Wave 7B asynchronous worker host and client',()=>{
    const imported=resultOf(await c.import(copy));expect(copy.byteLength).toBe(0);expect(imported.reproductionHash).toBe(r.reproductionHash);expect(c.retainedCount).toBe(2);
    expect((await c.subset(r,['lane-1','lane-3'])).ok).toBe(false);expect(buf.map(x=>x.byteLength)).toEqual(lengths);expect(f.detached.every(Boolean)).toBe(true);
    c.release(imported);c.release(r);expect(c.retainedCount).toBe(0);expect(c.resources.totalBoundBytes).toBe(0);expect(f.created()).toBe(1);
+   const startSample=f.observations.find(x=>x.operation==='START')!;expect(startSample.peak.trace).toBe(lengths.reduce((n,b)=>n+b,0));expect(startSample.peak.scratch).toBeGreaterThan(0);expect(startSample.transferredBytes).toBe(startSample.peak.trace);expect(startSample.detached).toBe(true);expect(f.observations.every(x=>x.releasedBytes===0&&x.peak.total<=160*1024*1024)).toBe(true);expect(f.observations.find(x=>x.operation==='EXPORT')!.peak.io).toBeGreaterThan(0);expect(f.observations.find(x=>x.operation==='IMPORT')!.peak.io).toBeGreaterThan(0);console.log('Wave 9B-B worker allocation observations '+JSON.stringify(f.observations));
   }finally{c.dispose();}
  },180000);
  it('actual queued preview cancellation, one terminal, then retry',async()=>{
@@ -179,3 +182,5 @@ describe('Wave 7B asynchronous worker host and client',()=>{
   try{const p=c.start(binding());c.cancel();expect(await p).toMatchObject({ok:false,code:'ENGINE_FAULT'});expect(terminated).toBe(1);expect(c.retainedCount).toBe(0);}finally{c.dispose();}
  },10000);
 });
+
+it('Wave 9B-B backing-store ownership counts aliases once and rejects over-budget before allocation',()=>{const b=new OperationBuffers(),a=new Uint8Array(128);b.retain('io',a.buffer);b.retain('io',a.subarray(8).buffer);expect(b.current.io).toBe(128);expect(()=>b.retain('trace',a.buffer)).toThrow(BufferLimitError);expect(()=>b.check('io',96*1024*1024)).toThrow(BufferLimitError);b.release(a.buffer);expect(b.current.total).toBe(0);expect(b.peak.io).toBe(128);});

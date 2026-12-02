@@ -54,7 +54,7 @@ function dynamic(r:Reader):[Huffman,Huffman]{
 /** Exact stream consumption, no unbounded inflate allocation and no trailing compressed bytes. */
 export async function inflateBounded(input:Uint8Array,declared:number,h:CsvHooks={}):Promise<Uint8Array>{
  capacity(Number.isSafeInteger(declared)&&declared>=0&&declared<=MEMBER_LIMIT,'Inflated member limit');cancel(h);
- const out=new Uint8Array(declared),r=new Reader(input);let pos=0,work=0,blocks=0,final=0;
+ h.buffers?.check('io',declared);const out=new Uint8Array(declared),r=new Reader(input);h.buffers?.retain('io',out.buffer);let pos=0,work=0,blocks=0,final=0;
  do{
   if(++blocks%256===0)await checkpoint(h);
   work+=1;final=r.read(1);const kind=r.read(2);check(kind!==3,'Reserved DEFLATE block');
@@ -117,8 +117,8 @@ export async function unpackZip(bytes:Uint8Array,h:CsvHooks={}):Promise<Map<stri
 async function unpackEvidence(bytes:Uint8Array,ctx:EvidenceContext,h:CsvHooks):Promise<Map<string,Uint8Array>>{
  const entries=directory(bytes),manifest=entries.find(e=>e.name==='manifest.json');check(manifest,'Missing manifest');
  capacity(manifest.size<=2*MiB,'Manifest exceeds metadata budget');
- const raw=await extract(bytes,manifest,h),m=parseManifest(decodeJson(raw),ctx),canonical=json(m);
- check(raw.length===canonical.length&&raw.every((v,i)=>v===canonical[i]),'Noncanonical manifest');
+ const raw=await extract(bytes,manifest,h),m=parseManifest(decodeJson(raw),ctx),canonical=json(m);h.buffers?.retain('io',canonical.buffer);
+ check(raw.length===canonical.length&&raw.every((v,i)=>v===canonical[i]),'Noncanonical manifest');h.buffers?.release(canonical.buffer);
  check(same(entries.map(e=>e.name).sort(),expectedPaths(m)),'Unexpected or missing ZIP member');
  const out=new Map<string,Uint8Array>([['manifest.json',raw]]);
  for(const x of m.members){
@@ -131,28 +131,30 @@ async function compress(raw:Uint8Array,budget:number,h:CsvHooks):Promise<Uint8Ar
  // Stream in bounded chunks, retain compressed bytes only while they are beneficial.
  if(raw.length<32)return null;
  let n=0,beneficial=true;const chunks:Uint8Array[]=[];
- const stream=new Deflate({level:6},(chunk)=>{if(!beneficial)return;n+=chunk.length;if(n>=raw.length||n>budget){beneficial=false;chunks.length=0;return;}chunks.push(chunk);});
- for(let i=0;i<raw.length&&beneficial;i+=65536){await checkpoint(h);stream.push(raw.subarray(i,Math.min(i+65536,raw.length)),i+65536>=raw.length);}
+ const stream=new Deflate({level:6},(chunk)=>{if(!beneficial)return;n+=chunk.length;if(n>=raw.length||n>budget){beneficial=false;return;}h.buffers?.retain('io',chunk.buffer);chunks.push(chunk);});
+ try{for(let i=0;i<raw.length&&beneficial;i+=65536){await checkpoint(h);stream.push(raw.subarray(i,Math.min(i+65536,raw.length)),i+65536>=raw.length);}
  if(!beneficial)return null;
- capacity(2*n<=budget,'Compressed member staging budget exceeded');const out=new Uint8Array(n);let pos=0;for(const c of chunks){out.set(c,pos);pos+=c.length;}return out;
+ capacity(2*n<=budget,'Compressed member staging budget exceeded');h.buffers?.check('io',n);const out=new Uint8Array(n);h.buffers?.retain('io',out.buffer);let pos=0;for(const c of chunks){out.set(c,pos);pos+=c.length;}return out;
+ }finally{for(const c of chunks)h.buffers?.release(c.buffer);}
 }
 export async function packZip(files:ReadonlyMap<string,Uint8Array>,h:CsvHooks={}):Promise<Uint8Array>{
  check(files.size>0&&files.size<=64,'Invalid ZIP member count');
  const local:Uint8Array[]=[],central:Uint8Array[]=[];let offset=0,cdSize=0,total=0;
  const rawTotal=[...files.values()].reduce((sum,b)=>sum+b.length,0);capacity(rawTotal<=TOTAL_LIMIT,'ZIP aggregate limit');
- const record=(n:number)=>{const bytes=new Uint8Array(n);return {bytes,v:new DataView(bytes.buffer)};};
+ const record=(n:number)=>{h.buffers?.check('io',n);const bytes=new Uint8Array(n);h.buffers?.retain('io',bytes.buffer);return {bytes,v:new DataView(bytes.buffer)};};
+ const staged:Uint8Array[]=[];
  for(const [name,raw] of files){
   await checkpoint(h);check(allowedPath(name),'Unexpected ZIP member path');capacity(raw.length<=MEMBER_LIMIT&&(total+=raw.length)<=TOTAL_LIMIT,'ZIP payload limit');
   const nm=encoder.encode(name),crc=crc32(raw),budget=IO_LIMIT-rawTotal-offset-cdSize-2*MiB;
   capacity(budget>0,'ZIP staging budget exceeded');const compressed=await compress(raw,Math.floor(budget/2),h),method=compressed?8:0,data=compressed??raw;
-  const a=record(30+nm.length),b=record(46+nm.length),v=a.v,w=b.v;
+  if(compressed)staged.push(compressed);const a=record(30+nm.length),b=record(46+nm.length),v=a.v,w=b.v;staged.push(a.bytes,b.bytes);
   v.setUint32(0,0x04034b50,true);v.setUint16(4,20,true);v.setUint16(8,method,true);v.setUint16(12,33,true);v.setUint32(14,crc,true);v.setUint32(18,data.length,true);v.setUint32(22,raw.length,true);v.setUint16(26,nm.length,true);a.bytes.set(nm,30);
   w.setUint32(0,0x02014b50,true);w.setUint16(4,20,true);w.setUint16(6,20,true);w.setUint16(10,method,true);w.setUint16(14,33,true);w.setUint32(16,crc,true);w.setUint32(20,data.length,true);w.setUint32(24,raw.length,true);w.setUint16(28,nm.length,true);w.setUint32(42,offset,true);b.bytes.set(nm,46);
   local.push(a.bytes,data);central.push(b.bytes);offset+=a.bytes.length+data.length;cdSize+=b.bytes.length;capacity(offset+cdSize+22<=ZIP_LIMIT&&rawTotal+offset+cdSize+22<=IO_LIMIT,'Compressed ZIP or staging limit');
  }
  capacity(total+2*(offset+cdSize+22)<=IO_LIMIT,'ZIP output memory reservation exceeded');
  const e=record(22);e.v.setUint32(0,0x06054b50,true);e.v.setUint16(8,files.size,true);e.v.setUint16(10,files.size,true);e.v.setUint32(12,cdSize,true);e.v.setUint32(16,offset,true);
- const out=new Uint8Array(offset+cdSize+22);let pos=0;for(const b of [...local,...central,e.bytes]){out.set(b,pos);pos+=b.length;}cancel(h);return out;
+ h.buffers?.check('io',offset+cdSize+22);const out=new Uint8Array(offset+cdSize+22);h.buffers?.retain('io',out.buffer);let pos=0;for(const b of [...local,...central,e.bytes]){out.set(b,pos);pos+=b.length;}cancel(h);for(const b of [...staged,e.bytes])h.buffers?.release(b.buffer);return out;
 }
 function* numericRows(a:Float64Array,width:number):Iterable<readonly number[]>{for(let i=0;i<a.length;i+=width)yield Array.from(a.subarray(i,i+width));}
 function* commands(t:TraceStore,source:string):Iterable<readonly Cell[]>{
@@ -176,20 +178,21 @@ export type ExportedEvidence=Readonly<{bytes:Uint8Array;filename:string;sha256:s
 export async function exportEvidence(result:ExperimentResult,ctx:EvidenceContext,view:ComparisonView|null=null,h:CsvHooks={},environment:Environment=EMPTY_ENV):Promise<Result<ExportedEvidence>>{
  try{
   cancel(h);const files=new Map<string,Uint8Array>();let total=0;
-  const add=(name:string,b:Uint8Array)=>{capacity(b.length<=MEMBER_LIMIT&&(total+=b.length)<=TOTAL_LIMIT,'Evidence member/aggregate limit');files.set(name,b);};
+  const add=(name:string,b:Uint8Array)=>{capacity(b.length<=MEMBER_LIMIT&&(total+=b.length)<=TOTAL_LIMIT,'Evidence member/aggregate limit');h.buffers?.retain('io',b.buffer);files.set(name,b);};
   for(const [i,l] of result.lanes.entries()){
    await checkpoint(h);const p='lanes/'+l.laneId+'/';add(p+'header.json',json(laneHeader(l)));add(p+'metrics.json',json(metricRecord(l)));
    if(l.trace){const t=l.trace;add(p+'states.csv',await encodeCsv(CSV_HEADERS.states,numericRows(t.states,3),32001,h));add(p+'segments.csv',await encodeCsv(CSV_HEADERS.segments,numericRows(t.segments,14),32000,h));add(p+'commands.csv',await encodeCsv(CSV_HEADERS.commands,commands(t,result.config.lanes[i]!.gainSpec.sourceId),1600,h));add(p+'markers.json',json(t.markers));add(p+'terminal.json',json(t.terminal));}
   }
   add('summary.csv',await encodeCsv(CSV_HEADERS.summary,summary(result),344,h));add('README.txt',encoder.encode(README));if(view)add('subset.json',json(view));
   const m:Manifest={schemaId:'BL.EVIDENCE.1',schemaVersion:'1.0.0',baselineManifestSha256:ctx.baselineManifestSha256,artifactManifestSha256:ctx.artifactManifestSha256,environment,requestId:result.requestId,requestHash:result.requestHash,reproductionHash:result.reproductionHash,config:result.config,resolvedExperiment:result.resolvedExperiment,comparisonStatus:result.comparisonStatus,diagnostics:result.diagnostics,engineBuildId:result.engineBuildId,analysisStatus:result.analysisStatus,analysisDiagnostic:result.analysisDiagnostic,lanes:result.lanes.map(l=>({laneId:l.laneId,hasTrace:l.trace!==null,preflight:l.preflight,stability:l.stability})),view:view?{subsetId:view.subsetId,laneIds:view.laneIds,commonWindow:view.commonWindow}:null,members:[...files].sort(([a],[b])=>a<b?-1:a>b?1:0).map(([path,b])=>({path,bytes:b.length,sha256:sha256(b),mediaType:mediaType(path)}))};
-  add('manifest.json',json(m));await validateMembers(files,ctx,h,result);const bytes=await packZip(files,h);cancel(h);
+  add('manifest.json',json(m));await validateMembers(files,ctx,h,result);const bytes=await packZip(files,h);cancel(h);for(const b of files.values())h.buffers?.release(b.buffer);
   return {ok:true,value:Object.freeze({bytes,filename:'balance-lab-'+(result.reproductionHash??result.requestHash).slice(0,12)+'-evidence.zip',sha256:sha256(bytes)})};
  }catch(e){return evidenceFailure(e);}
 }
 function enumIndex(s:string,values:readonly string[]):number{const i=values.indexOf(s);check(i>=0,'Unknown CSV enumeration');return i;}
 async function traceColumns(l:LaneHeader,files:ReadonlyMap<string,Uint8Array>,p:string,source:string,h:CsvHooks):Promise<TraceStore>{
- const c=l.counts!,states=new Float64Array(c.stateCount*3),segments=new Float64Array(c.segmentCount*14),commandNumbers=new Float64Array(c.commandCount*18),commandFlags=new Uint8Array(c.commandCount*5);
+ const c=l.counts!;h.buffers?.check('trace',8*(c.stateCount*3+c.segmentCount*14+c.commandCount*18)+c.commandCount*5);
+ const states=new Float64Array(c.stateCount*3),segments=new Float64Array(c.segmentCount*14),commandNumbers=new Float64Array(c.commandCount*18),commandFlags=new Uint8Array(c.commandCount*5);for(const a of [states,segments,commandNumbers,commandFlags])h.buffers?.retain('trace',a.buffer);
  const read=async(name:string,header:readonly string[],n:number,consume:(r:readonly string[],i:number)=>void)=>{check(await decodeCsv(files.get(p+name)!,header,n,consume,h)===n,'Trace row count mismatch');};
  await read('states.csv',CSV_HEADERS.states,c.stateCount,(r,i)=>states.set(r.map(numberCell),3*i));
  await read('segments.csv',CSV_HEADERS.segments,c.segmentCount,(r,i)=>{const a=r.map((v,j)=>j===12?integerCell(v,1599):numberCell(v));segments.set(a,14*i);});
@@ -201,7 +204,7 @@ async function traceColumns(l:LaneHeader,files:ReadonlyMap<string,Uint8Array>,p:
 }
 export type ImportedEvidence=Readonly<{result:ExperimentResult;subset:ComparisonView|null;imported:true}>;
 async function validateMembers(files:ReadonlyMap<string,Uint8Array>,ctx:EvidenceContext,h:CsvHooks,original?:ExperimentResult):Promise<ImportedEvidence>{
- const mb=files.get('manifest.json');check(mb,'Missing manifest');const m=parseManifest(decodeJson(mb),ctx);const canonical=json(m);check(mb.length===canonical.length&&mb.every((v,i)=>v===canonical[i]),'Noncanonical manifest');verifyMembers(m,files);await verifyPreflight(m,ctx,h);
+ const mb=files.get('manifest.json');check(mb,'Missing manifest');const m=parseManifest(decodeJson(mb),ctx);const canonical=json(m);h.buffers?.retain('io',canonical.buffer);check(mb.length===canonical.length&&mb.every((v,i)=>v===canonical[i]),'Noncanonical manifest');h.buffers?.release(canonical.buffer);verifyMembers(m,files);await verifyPreflight(m,ctx,h);
  const lanes:LaneResult[]=[];
  for(const [i,d] of m.lanes.entries()){
   await checkpoint(h);const p='lanes/'+d.laneId+'/',l=parseLaneHeader(decodeJson(files.get(p+'header.json')!),m,i),metrics=parseMetrics(decodeJson(files.get(p+'metrics.json')!),l);
@@ -237,7 +240,7 @@ async function validateMembers(files:ReadonlyMap<string,Uint8Array>,ctx:Evidence
  cancel(h);return Object.freeze({result,subset,imported:true});
 }
 export async function importEvidence(bytes:Uint8Array,ctx:EvidenceContext,h:CsvHooks={}):Promise<Result<ImportedEvidence>>{
- try{cancel(h);return {ok:true,value:await validateMembers(await unpackEvidence(bytes,ctx,h),ctx,h)};}catch(e){return evidenceFailure(e);}
+ try{cancel(h);h.buffers?.retain('io',bytes.buffer);const files=await unpackEvidence(bytes,ctx,h);const value=await validateMembers(files,ctx,h);for(const b of files.values())h.buffers?.release(b.buffer);h.buffers?.release(bytes.buffer);return {ok:true,value};}catch(e){return evidenceFailure(e);}
 }
 
 /** In-memory structured-clone ingress. Same owner checks as archive import, no ZIP round trip. */

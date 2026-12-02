@@ -1,6 +1,7 @@
 /** BL06 §17: outcome axes precede exact metrics. No computed ranking. */
 import {useState,memo} from 'react';
 import type {RenderSession as Session,Event} from '../app/session.js';
+import {sameNonReplay} from '../app/session.js';
 import type {MetricValue,MetricId,LaneId,WindowId,ExperimentConfig} from '../core/contracts.js';
 import type {RenderResult as ExperimentResult} from '../app/viewQueries.js';
 import {METRIC_REGISTRY} from '../core/contracts.js';
@@ -52,7 +53,7 @@ function SubsetEditor({session:s,dispatch}:ViewProps){
  <div className="bl-actions"><button type="button" disabled={locked||ids.length<2||ids.length>=r.lanes.length} onClick={()=>dispatch({type:'SUBSET',ids})}>Apply comparison subset</button><button type="button" disabled={locked||!s.presentation.subset} onClick={()=>{setSelected(eligible);dispatch({type:'RESTORE_FULL'});}}>Restore full comparison</button></div>
  {s.active?.kind==='SUBSET'?<p role="status">Calculating derived common-window metrics…</p>:s.presentation.subset&&<p>Subset of <code>{s.committed!.identity}</code> · {s.presentation.subset.laneIds.join(', ')} · identity <code>{s.presentation.subset.subsetId}</code>.</p>}</fieldset>;
 }
-export function MetricTable({session:s,dispatch,now,compact=false}:{session:Session;dispatch:ViewProps['dispatch'];now:()=>number;compact?:boolean}){
+function MetricTableBody({session:s,dispatch,now,compact=false}:{session:Session;dispatch:ViewProps['dispatch'];now:()=>number;compact?:boolean}){
  const [stacked,setStacked]=useState(false);
  const e=s.committed;if(!e)return null;
  const r=e.result,w=s.presentation.window,subset=w==='C'?s.presentation.subset:null,ids=subset?subset.laneIds:r.config.lanes.map(l=>l.laneId);
@@ -78,6 +79,7 @@ export function MetricTable({session:s,dispatch,now,compact=false}:{session:Sess
  <p className="bl-help">Absolute mechanical work is the integral of |applied torque × angular velocity|; it is not electrical energy. Signed work, final angle and final rate retain their signs. No aggregate ranking is calculated.</p>
  </section>;
 }
+export const MetricTable=memo(MetricTableBody,(a,b)=>a.dispatch===b.dispatch&&a.now===b.now&&a.compact===b.compact&&sameNonReplay(a.session,b.session));
 export function Results(props:ViewProps&{compact?:boolean;showPrevious?:boolean}){
  const r=props.session.committed?.result;
  return <div className="bl-stack"><ResultHeading session={props.session} showPrevious={props.showPrevious??true}/>{r&&<><OutcomeMatrix result={r}/><MetricTable {...props}/></>}</div>;

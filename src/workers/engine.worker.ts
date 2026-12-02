@@ -9,14 +9,16 @@ import {deriveSubset} from '../analysis/comparison.js';
 import {decodeInput,readCorrelation,matches,runHash,evidenceOperationHash,sourceIdentity,traceBuffers} from './protocol.js';
 import type {Correlation,InputIngress} from './protocol.js';
 import {validateFixedDesign} from '../control/fixedDesign.js';
-export type EnginePort=Readonly<{post:(message:WorkerOutput,transfer:ArrayBuffer[])=>void;close:()=>void;fatal:(detail:string)=>void}>;
+import {OperationBuffers,BufferLimitError} from '../runtime/traceStore.js';
+export type WorkerResourceObservation=Readonly<{operation:string;peak:OperationBuffers['peak'];transferredBytes:number;detached:boolean;releasedBytes:number;elapsedMs:number;cancelToTerminalMs:number|null}>;
+export type EnginePort=Readonly<{post:(message:WorkerOutput,transfer:ArrayBuffer[])=>void;close:()=>void;fatal:(detail:string)=>void;observeResources?:(sample:WorkerResourceObservation)=>void}>;
 const task=()=>new Promise<void>(r=>setTimeout(r,0));
 function take<T>(v:Result<T>):T{if(!v.ok)throw new OperationError(v.code,v.detail,v.field);return v.value;}
 class OperationError extends Error{constructor(readonly code:ErrorCode,message:string,readonly field:string|null=null){super(message);}}
 function require(v:unknown,detail:string):asserts v{if(!v)throw new OperationError('INVALID_EVIDENCE',detail);}
 export function createEngineHost(port:EnginePort,ctx:AssemblyContext,baselineManifestSha256:string){
  if(![ctx.engineBuildId,ctx.artifactManifestSha256,baselineManifestSha256].every(isSha256))throw Error('Missing trusted worker build binding');
- let active:{id:Correlation;cancelled:boolean}|null=null,generation:number|null=null,disposed=false,lastSequence=0;
+ let active:{id:Correlation;cancelled:boolean;cancelAt:number|null}|null=null,generation:number|null=null,disposed=false,lastSequence=0;
  const stop=()=>{disposed=true;if(active)active.cancelled=true;active=null;port.close();};
  const send=(id:Correlation,type:WorkerOutput['type'],payload:WorkerOutput['payload'],transfer:ArrayBuffer[]=[])=>{if(!disposed)port.post({...id,protocolVersion:'1.0.0',type,payload} as WorkerOutput,transfer);};
  const fail=(id:Correlation,code:ErrorCode,detail:string,field:string|null=null)=>send(id,'FAULT',{code,detail,field,result:null});
@@ -25,9 +27,9 @@ export function createEngineHost(port:EnginePort,ctx:AssemblyContext,baselineMan
   const p=await preflight(b,d.value,ctx,h);return p.ok?{ok:true,value:{resolvedExperiment:p.value.resolvedExperiment,reports:p.value.preflightReports.map(l=>l.preflight)}}:p;
  }};
  async function execute(e:InputIngress,op:NonNullable<typeof active>){
-  const id=op.id,h={cancelled:()=>op.cancelled||disposed,yieldTask:task};let last=-Infinity;
+  const id=op.id,buffers=new OperationBuffers(),started=performance.now(),h={buffers,cancelled:()=>op.cancelled||disposed,yieldTask:task};let last=-Infinity,transferredBytes=0,detached=true,terminalAt:number|null=null;
   const progress=(p:Progress)=>{const now=performance.now();if(now-last>=100&&active===op&&!disposed){last=now;send(id,'PROGRESS',p);}};
-  const final=(type:WorkerOutput['type'],payload:WorkerOutput['payload'],transfer:ArrayBuffer[]=[])=>{if(active!==op||disposed)return;send(id,type,payload,transfer);active=null;};
+  const final=(type:WorkerOutput['type'],payload:WorkerOutput['payload'],transfer:ArrayBuffer[]=[])=>{if(active!==op||disposed)return;transferredBytes=transfer.reduce((n,b)=>n+b.byteLength,0);send(id,type,payload,transfer);detached=transfer.every(b=>b.byteLength===0);for(const b of transfer)buffers.release(b);terminalAt=performance.now();active=null;};
   const checkCancel=()=>{if(h.cancelled())throw new OperationError('CANCELLED','Operation cancelled');};
   const resultTransfer=(r:ExperimentResult)=>[...take(traceBuffers(r))];
   try{
@@ -41,7 +43,7 @@ export function createEngineHost(port:EnginePort,ctx:AssemblyContext,baselineMan
     }
     case 'PREVIEW':{const p=take(await preflight(e.payload,id.requestHash,ctx,h));checkCancel();final('PREVIEW_RESULT',{draftRevision:e.payload.draftRevision,preflightReports:p.preflightReports,resolvedExperiment:p.resolvedExperiment});return;}
     case 'SUBSET':case 'EXPORT':{
-     take(traceBuffers(e.payload.source));require(take(sourceIdentity(e.payload.source))===e.payload.evidenceIdentity,'Evidence identity mismatch');
+     for(const b of take(traceBuffers(e.payload.source)))buffers.retain('trace',b);require(take(sourceIdentity(e.payload.source))===e.payload.evidenceIdentity,'Evidence identity mismatch');
      const source=take(await admitWireEvidence(e.payload.source,evidence,h));checkCancel();
      if(e.type==='SUBSET'){const v=take(await deriveSubset(source,e.payload.laneIds,h));checkCancel();final('SUBSET_RESULT',{evidenceIdentity:e.payload.evidenceIdentity,view:v});return;}
      const subset=e.payload.subset as ComparisonView|null,ids=subset?subset.laneIds:source.lanes.map(l=>l.laneId);
@@ -53,9 +55,9 @@ export function createEngineHost(port:EnginePort,ctx:AssemblyContext,baselineMan
     case 'IMPORT':{const v=take(await importEvidence(new Uint8Array(e.payload.bytes),evidence,h));checkCancel();final('IMPORT_RESULT',v,resultTransfer(v.result));return;}
     default:throw new OperationError('INVALID_CONFIGURATION','Invalid operation');
    }
-  }catch(e){if(active!==op||disposed)return;const x=e instanceof OperationError?e:new OperationError('ENGINE_FAULT',e instanceof Error?e.message:'Worker failure');
+  }catch(e){if(active!==op||disposed)return;const x=e instanceof OperationError?e:new OperationError(e instanceof BufferLimitError?'RESOURCE_LIMIT':'ENGINE_FAULT',e instanceof Error?e.message:'Worker failure');
    if(x.code==='CANCELLED')final('CANCELLED',{result:null});else final('FAULT',{code:x.code,detail:x.message,field:x.field,result:null});
-  }finally{if(active===op)active=null;}
+  }finally{const peak=buffers.peak;buffers.clear();if(active===op)active=null;try{port.observeResources?.({operation:e.type,peak,transferredBytes,detached,releasedBytes:buffers.current.total,elapsedMs:performance.now()-started,cancelToTerminalMs:op.cancelAt!==null&&terminalAt!==null?terminalAt-op.cancelAt:null});}catch{/* instrumentation only */}}
  }
  return Object.freeze({receive:(message:unknown)=>{
   if(disposed)return;const c=readCorrelation(message);if(!c.ok){port.fatal(c.detail);stop();return;}
@@ -64,10 +66,10 @@ export function createEngineHost(port:EnginePort,ctx:AssemblyContext,baselineMan
   if(!decoded.ok){fail(c.value,decoded.code,decoded.detail,decoded.field);if(active&&matches(active.id,c.value))stop();return;}
   const e=decoded.value;if(generation===null)generation=e.workerGeneration;
   if(e.type==='DISPOSE'){if(e.requestId==='init'||active&&matches(active.id,c.value))stop();return;}
-  if(e.type==='CANCEL'){if(active&&matches(active.id,c.value))active.cancelled=true;return;}
+  if(e.type==='CANCEL'){if(active&&matches(active.id,c.value)&&!active.cancelled){active.cancelled=true;active.cancelAt=performance.now();}return;}
   if(active){if(!matches(active.id,c.value))fail(c.value,'INVALID_CONFIGURATION','Worker already has an active operation');return;}
   const seq=/^op-([1-9][0-9]*)$/.exec(e.requestId);if(seq){const n=Number(seq[1]);if(!Number.isSafeInteger(n)||n<=lastSequence)return;lastSequence=n;}
-  const op={id:c.value,cancelled:false};active=op;void execute(e,op).catch(error=>{if(!disposed){port.fatal(String(error));stop();}});
+  const op={id:c.value,cancelled:false,cancelAt:null};active=op;void execute(e,op).catch(error=>{if(!disposed){port.fatal(String(error));stop();}});
  },dispose:stop});
 }
 /** Build-only injected binding. No participant message can install artifacts. */

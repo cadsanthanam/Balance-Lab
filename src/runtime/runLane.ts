@@ -8,10 +8,12 @@ import {rk4Step} from './rk4.js';
 import {createDense} from './dense.js';
 import {locateTrialEvent,resolveTrialEvent,TILT_LIMIT_RAD} from './events.js';
 import {advanceSample,nextStep,HORIZON_US} from './schedule.js';
+import type {OperationBuffers} from './traceStore.js';
 import {TraceBuilder,TRACE_LIMITS} from './traceStore.js';
 
 export type LaneProgress=Readonly<{laneId:LaneId;acceptedSteps:number;acceptedTimeS:number;fraction:number}>;
 export type LaneHooks=Readonly<{
+ buffers?:OperationBuffers;
  cancelled?:()=>boolean;
  /** Must yield a macrotask in the worker; an already resolved promise is not sufficient. */
  yieldTask?:()=>Promise<void>;
@@ -74,7 +76,7 @@ export async function runLane(header:RunHeader,hooks:LaneHooks={}):Promise<LaneE
   const gains=must(validateGains(lane.gain.gains));
   state=must(initialState(c.theta0Rad));
   if(Math.abs(state[0])>=TILT_LIMIT_RAD)throw Error('Initial physical state is outside release domain');
-  builder=new TraceBuilder(header,state);
+  builder=new TraceBuilder(header,state,hooks.buffers);
   const f=(x:State,u:number,d:number)=>derivative(plant,x,u,d);
   notify();
   // Initial safe boundary: permits actual queued cancellation before first observation.
@@ -204,7 +206,7 @@ export async function runLane(header:RunHeader,hooks:LaneHooks={}):Promise<LaneE
    }catch{/* invalid/unavailable prefix must not escape */}
   }
   return outcome(laneId,'ENGINE_FAULT',detail,null);
- }
+ }finally{builder?.releaseScratch();}
 }
 
 /** Sequential execution after request-wide preflight; later lanes are never started after an incomplete lane. */

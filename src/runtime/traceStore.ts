@@ -12,6 +12,22 @@ import {nextDown,nextUp} from './roots.js';
 export const TRACE_LAYOUT='BL.TRACE.COLUMNS.1' as const;
 export const TRACE_LIMITS=Object.freeze({states:32001,segments:32000,commands:1600,markers:1604,investigations:128,normalAttempts:32004,diagnosticSteps:768,persistentBytes:8*1024*1024,workingBytes:32*1024*1024});
 const SW=3,NW=14,CW=18,FW=5;
+/** Operation-scoped, explicit backing-store ownership; logical bytes, not heap.
+ * All aliases within a category count once. No timing affects numeric results.
+ * External encoder/compressor internals and transient JS objects are not measured. */
+export type BufferCategory='trace'|'scratch'|'io';
+export class BufferLimitError extends Error{}
+export class OperationBuffers{
+ private readonly buffers=new Map<ArrayBuffer,BufferCategory>();
+ private readonly high={trace:0,scratch:0,io:0,total:0};
+ private readonly limit={trace:32*1024*1024,scratch:32*1024*1024,io:96*1024*1024};
+ get current(){const n={trace:0,scratch:0,io:0,total:0};for(const [b,k] of this.buffers){n[k]+=b.byteLength;n.total+=b.byteLength;}return n;}
+ get peak(){return Object.freeze({...this.high});}
+ check(k:BufferCategory,bytes:number){const n=this.current;if(!Number.isSafeInteger(bytes)||bytes<0||n[k]+bytes>this.limit[k]||n.total+bytes>160*1024*1024)throw new BufferLimitError('Worker buffer capacity exceeded: '+k);}
+ retain(k:BufferCategory,b:ArrayBufferLike){if(!(b instanceof ArrayBuffer))throw new BufferLimitError('Nonexclusive backing store');const prior=this.buffers.get(b);if(prior!==undefined){if(prior!==k)throw new BufferLimitError('Backing store category conflict');return;}this.check(k,b.byteLength);this.buffers.set(b,k);const n=this.current;for(const key of ['trace','scratch','io','total'] as const)this.high[key]=Math.max(this.high[key],n[key]);}
+ release(b:ArrayBufferLike){if(b instanceof ArrayBuffer)this.buffers.delete(b);}
+ clear(){this.buffers.clear();}
+}
 const BRANCHES=['INTEGRAL_DISABLED','CONDITIONAL_INTEGRATE','CONDITIONAL_HOLD','BACK_CALCULATION','NONE_INTEGRATE'] as const;
 const MODES=['NONE','CONDITIONAL','BACK_CALCULATION'] as const;
 const REASONS=['HORIZON_REACHED','TILT_LIMIT','CANCELLED','NUMERICAL_FAULT','EVENT_AMBIGUOUS','RESOURCE_LIMIT','ENGINE_FAULT'] as const;
@@ -176,23 +192,27 @@ export function validateTrace(input:unknown):Result<TraceStore>{
 /** Preallocated single-lane writer. The next sample's proposal is staged by the caller. */
 export class TraceBuilder{
  private readonly context:Context;
- private readonly states:Float64Array;
- private readonly segments:Float64Array;
- private readonly commandNumbers:Float64Array;
- private readonly commandFlags:Uint8Array;
+ private states:Float64Array;
+ private segments:Float64Array;
+ private commandNumbers:Float64Array;
+ private commandFlags:Uint8Array;
  private readonly markers:Marker[]=[];
  private readonly investigations:EventInvestigation[]=[];
  private readonly header:RunHeader;
  private n=0;private commands=0;private attempts=0;private diagnostics=0;private closed=false;
  private endS=0;private partial=false;private lastState:State;private current:PidTransaction|null=null;
- constructor(header:RunHeader,state:State){
+ constructor(header:RunHeader,state:State,private readonly buffers?:OperationBuffers){
   this.header=cloneMetadata(header);this.context=headerContext(this.header);
   requireThat(validState(state)&&same(state,get(initialState(this.context.c.theta0Rad))),'Invalid initial accepted state');
   this.lastState=pair(state[0],state[1]);
   const N=HORIZON_US/this.context.c.hmaxUs,C=HORIZON_US/this.context.c.tsUs;
+  this.buffers?.check('scratch',8*(SW*(N+1)+NW*N+CW*C)+FW*C);
   this.states=new Float64Array(SW*(N+1));this.segments=new Float64Array(NW*N);this.commandNumbers=new Float64Array(CW*C);this.commandFlags=new Uint8Array(FW*C);
+  for(const a of [this.states,this.segments,this.commandNumbers,this.commandFlags])this.buffers?.retain('scratch',a.buffer);
   this.states.set([0,...this.lastState],0);
  }
+ /** Release builder capacity even on failed validation or cancelled execution. */
+ releaseScratch(){for(const a of [this.states,this.segments,this.commandNumbers,this.commandFlags])this.buffers?.release(a.buffer);this.states=new Float64Array(0);this.segments=new Float64Array(0);this.commandNumbers=new Float64Array(0);this.commandFlags=new Uint8Array(0);}
  private ensureOpen():void{requireThat(!this.closed,'Trace writer finalized');}
  noteNormalAttempt():Result<number>{
   try{this.ensureOpen();if(this.attempts>=TRACE_LIMITS.normalAttempts)return fail('Normal attempt cap reached','RESOURCE_LIMIT');return ok(++this.attempts);}catch(e){return fail(message(e),'ENGINE_FAULT');}
@@ -242,8 +262,14 @@ export class TraceBuilder{
    const reserved=this.states.byteLength+this.segments.byteLength+this.commandNumbers.byteLength+this.commandFlags.byteLength;
    const used=SW*counts.stateCount*8+NW*this.n*8+CW*this.commands*8+FW*this.commands;
    if(used>TRACE_LIMITS.persistentBytes||reserved+used>TRACE_LIMITS.workingBytes)return fail('Trace compaction memory cap exceeded','RESOURCE_LIMIT');
-   return validateTrace({header:this.header,counts,states:this.states.slice(0,SW*counts.stateCount),segments:this.segments.slice(0,NW*this.n),commandNumbers:this.commandNumbers.slice(0,CW*this.commands),commandFlags:this.commandFlags.slice(0,FW*this.commands),markers:Object.freeze([...this.markers]),terminal:cloneMetadata(terminal),eventDiagnostics:Object.freeze([...this.investigations])});
-  }catch(e){return fail(message(e),'ENGINE_FAULT');}
+   this.buffers?.check('trace',used);
+   const columns={states:this.states.slice(0,SW*counts.stateCount),segments:this.segments.slice(0,NW*this.n),commandNumbers:this.commandNumbers.slice(0,CW*this.commands),commandFlags:this.commandFlags.slice(0,FW*this.commands)};
+   for(const a of Object.values(columns))this.buffers?.retain('trace',a.buffer);
+   const result=validateTrace({header:this.header,counts,...columns,markers:Object.freeze([...this.markers]),terminal:cloneMetadata(terminal),eventDiagnostics:Object.freeze([...this.investigations])});
+   if(!result.ok)for(const a of Object.values(columns))this.buffers?.release(a.buffer);
+   return result;
+  }catch(e){return fail(message(e),e instanceof BufferLimitError?'RESOURCE_LIMIT':'ENGINE_FAULT');}
+  finally{this.releaseScratch();}
  }
 }
 /** O(1) shape checks prevent detached-buffer access; semantic admission is explicit once per owner. */

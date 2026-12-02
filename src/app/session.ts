@@ -89,9 +89,17 @@ type Confirmation=Readonly<{kind:'DRAFT'|'CLEAR'|'OPEN';draft:Draft|null;target:
 export type Session=Readonly<{build:ClientBinding;mlAvailable:boolean;draft:Draft;preview:Preview;active:Active|null;pendingRun:Capture|null;committed:Evidence|null;pending:Pending|null;presentation:Presentation;replay:Replay;download:Download;confirmation:Confirmation|null;sequence:number;notice:string|null;focusField:string|null}>;
 type RenderEvidence=Omit<Evidence,'result'>&Readonly<{result:RenderResult}>;
 export type RenderSession=Omit<Session,'committed'|'pending'|'active'>&Readonly<{committed:RenderEvidence|null;pending:(Omit<Pending,'evidence'>&Readonly<{evidence:RenderEvidence|null}>)|null;active:(Omit<Active,'source'>&Readonly<{source:RenderResult|null}>)|null}>;
+const evidenceViews=new WeakMap<Evidence,RenderEvidence>(),pendingViews=new WeakMap<Pending,NonNullable<RenderSession['pending']>>(),activeViews=new WeakMap<Active,NonNullable<RenderSession['active']>>();
 export function restrictSession(s:Session):RenderSession{
- const evidence=(e:Evidence|null):RenderEvidence|null=>e?Object.freeze({...e,result:restrictResult(e.result)}):null;
- return Object.freeze({...s,committed:evidence(s.committed),pending:s.pending?Object.freeze({...s.pending,evidence:evidence(s.pending.evidence)}):null,active:s.active?Object.freeze({...s.active,source:s.active.source?restrictResult(s.active.source):null}):null});
+ const evidence=(e:Evidence|null):RenderEvidence|null=>{if(!e)return null;const old=evidenceViews.get(e);if(old)return old;const v=Object.freeze({...e,result:restrictResult(e.result)});evidenceViews.set(e,v);return v;};
+ const pending=s.pending?(pendingViews.get(s.pending)??Object.freeze({...s.pending,evidence:evidence(s.pending.evidence)})):null;
+ const active=s.active?(activeViews.get(s.active)??Object.freeze({...s.active,source:s.active.source?restrictResult(s.active.source):null})):null;
+ if(s.pending&&pending)pendingViews.set(s.pending,pending);if(s.active&&active)activeViews.set(s.active,active);
+ return Object.freeze({...s,committed:evidence(s.committed),pending,active});
+}
+/** Compare all immutable non-replay session fields; never suppress evidence or draft changes. */
+export function sameNonReplay(a:RenderSession,b:RenderSession):boolean{
+ return a.build===b.build&&a.mlAvailable===b.mlAvailable&&a.draft===b.draft&&a.preview===b.preview&&a.active===b.active&&a.pendingRun===b.pendingRun&&a.committed===b.committed&&a.pending===b.pending&&a.presentation===b.presentation&&a.download===b.download&&a.confirmation===b.confirmation&&a.sequence===b.sequence&&a.notice===b.notice&&a.focusField===b.focusField;
 }
 const noPreview=(revision:number,status:Preview['status']='NONE',detail:string|null=null):Preview=>({status,revision,requestHash:null,data:null,detail});
 const noDownload:Download=freeze({format:'ZIP',status:'NONE',identity:null,bytes:null,filename:null,sha256:null});
@@ -103,7 +111,8 @@ export function initSession(build:ClientBinding,mlAvailable=false):Session{
 function capture(s:Session,c:ExperimentConfig,reproduce=false):Capture{
  const binding=freeze({config:c,...s.build});return freeze({binding,requestHash:take(runHash(binding)),revision:s.draft.revision,reproduce,expectedReproduction:reproduce?s.committed?.result.reproductionHash??null:null});
 }
-export function settingsDiffer(s:RenderSession):boolean{return !!s.committed&&(!s.draft.canonical||!sameConfig(s.committed.result.config,s.draft.canonical));}
+const differenceCache=new WeakMap<ExperimentConfig,WeakMap<ExperimentConfig,boolean>>();
+export function settingsDiffer(s:RenderSession):boolean{if(!s.committed)return false;const a=s.committed.result.config,b=s.draft.canonical;if(!b)return true;let cache=differenceCache.get(a);if(!cache){cache=new WeakMap();differenceCache.set(a,cache);}const prior=cache.get(b);if(prior!==undefined)return prior;const v=!sameConfig(a,b);cache.set(b,v);return v;}
 export function readiness(s:RenderSession):Issue|null{
  if(s.draft.issues.length)return s.draft.issues[0]!;
  if(!s.draft.canonical)return {field:null,detail:'Invalid draft'};

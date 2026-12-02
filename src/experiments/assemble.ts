@@ -18,7 +18,8 @@ import type {LaneAnalysis,AnalysisHooks} from '../analysis/metrics.js';
 import {numericWindows,timingEligibility} from '../analysis/windows.js';
 export type AssemblyContext=Readonly<{engineBuildId:string;artifactManifestSha256:string;fixed:ValidatedFixedDesign|null;model:ArtifactResult<ValidatedModel>|null}>;
 export type Prepared=Readonly<{config:ExperimentConfig;requestHash:string;reproductionHash:string|null;preflightReports:readonly LanePreflight[];resolvedExperiment:ResolvedExperiment|null}>;
-export type AssemblyHooks=AnalysisHooks & Readonly<{onPreflight?:(p:Prepared)=>void;onProgress?:(p:Progress)=>void}>;
+import type {OperationBuffers} from '../runtime/traceStore.js';
+export type AssemblyHooks=AnalysisHooks & Readonly<{buffers?:OperationBuffers;onPreflight?:(p:Prepared)=>void;onProgress?:(p:Progress)=>void}>;
 export type AssemblyOutcome=Readonly<{type:'RESULT'|'CANCELLED'|'FAULT';result:ExperimentResult;code:ErrorCode|null}>;
 const ok=<T>(value:T):Result<T>=>({ok:true,value});
 const err=(code:ErrorCode,detail:string,field:string|null=null):Result<never>=>({ok:false,code,detail,field});
@@ -81,7 +82,7 @@ export async function assemble(requestId:string,binding:RunBinding,expectedHash:
  if(re)for(const l of re.resolvedLanes){
   await hooks.yieldTask();if(hooks.cancelled())break;
   const header:RunHeader=Object.freeze({schemaId:'BL.TRACE.1',schemaVersion:'1.0.0',requestId,runId:requestId+':'+l.laneId,laneId:l.laneId,requestHash:p.requestHash,reproductionHash:p.reproductionHash!,resolvedExperiment:re,units:Object.freeze({theta:'rad',omega:'rad/s',torque:'N m',time:'s'}),profileIds:Object.freeze({runtime:p.config.runtimeId,metrics:p.config.metricsId})});
-  const r=await runLane(header,{...hooks,onProgress:x=>notify({phase:'SIMULATE',laneId:x.laneId,acceptedSteps:x.acceptedSteps,completedLanes:completed,totalLanes:total,fraction:(completed+x.fraction)/total})});runs.push(r);completed++;
+  const r=await runLane(header,{...hooks,...(h.buffers?{buffers:h.buffers}:{}),onProgress:x=>notify({phase:'SIMULATE',laneId:x.laneId,acceptedSteps:x.acceptedSteps,completedLanes:completed,totalLanes:total,fraction:(completed+x.fraction)/total})});runs.push(r);completed++;
   if(r.executionStatus==='INCOMPLETE')break;
  }
  const selected=p.config.lanes.map((_,i)=>runs[i]?.trace??null),lanes:LaneResult[]=[];
