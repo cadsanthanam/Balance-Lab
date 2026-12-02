@@ -9,7 +9,7 @@ use([LineChart,ScatterChart,GridComponent,LegendComponent,TooltipComponent,MarkL
 import type {RenderSession as Session,Event} from '../app/session.js';
 import type {LaneId,PublicGainSourceId,ComparisonFactor,Result} from '../core/contracts.js';
 import type {RenderResult as ExperimentResult} from '../app/viewQueries.js';
-import {heldSeries,stateSeries,snapshot} from '../app/viewQueries.js';
+import {heldSeriesGroup,stateSeries,snapshot} from '../app/viewQueries.js';
 import type {PlotPoint,Extent} from '../app/viewQueries.js';
 import {SOURCE_LABELS,AW_LABELS} from '../content/lessons.js';
 import {displayNumber} from './Status.js';
@@ -22,21 +22,21 @@ export function laneStyle(source:PublicGainSourceId,id:LaneId,factor:ComparisonF
 export function plotPath(points:readonly PlotPoint[],x:(t:number)=>number,y:(v:number)=>number):string{return points.map((p,i)=>(i?'L':'M')+x(p.timeS)+' '+y(p.value)).join(' ');}
 /** Rendering only. No chart-side sampling, classification or analysis. */
 export function ScientificChart({option,label,square=false,onSeek,cursor}:{option:EChartsCoreOption;label:string;square?:boolean;onSeek?:(t:number)=>void;cursor?:number}){
- const host=useRef<HTMLDivElement>(null),instance=useRef<ReturnType<typeof init>|null>(null),cursorLine=useRef<HTMLDivElement>(null),cursorRef=useRef(cursor);
- const updateCursor=useCallback(()=>{const chart=instance.current,line=cursorLine.current,t=cursorRef.current;if(!chart||!line)return;const x=t===undefined?NaN:chart.convertToPixel({xAxisIndex:0},t);if(typeof x!=='number'||!Number.isFinite(x)||!chart.containPixel({gridIndex:0},[x,chart.getHeight()/2])){line.hidden=true;return;}line.hidden=false;line.style.left=x+'px';},[]);
+ const host=useRef<HTMLDivElement>(null),instance=useRef<ReturnType<typeof init>|null>(null),cursorLine=useRef<HTMLDivElement>(null),cursorRef=useRef(cursor),optionReady=useRef(false);
+ const updateCursor=useCallback(()=>{const chart=instance.current,line=cursorLine.current,t=cursorRef.current;if(!chart||!line)return;if(!optionReady.current){line.hidden=true;return;}const x=t===undefined?NaN:chart.convertToPixel({xAxisIndex:0},t);if(typeof x!=='number'||!Number.isFinite(x)||!chart.containPixel({gridIndex:0},[x,chart.getHeight()/2])){line.hidden=true;return;}line.hidden=false;line.style.left=x+'px';},[]);
  useEffect(()=>{cursorRef.current=cursor;updateCursor();},[cursor,updateCursor]);
  useEffect(()=>{
   if(!host.current)return;
-  const chart=init(host.current,undefined,{renderer:'svg'});instance.current=chart;
-  const observer=new ResizeObserver(()=>{chart.resize();updateCursor();});observer.observe(host.current);
-  return ()=>{observer.disconnect();chart.dispose();instance.current=null;};
+  const element=host.current,started=performance.now(),chart=init(element,undefined,{renderer:'svg'});instance.current=chart;element.dataset.blChartInitMs=String(performance.now()-started);
+  const observer=new ResizeObserver(()=>{if(element.clientWidth!==chart.getWidth()||element.clientHeight!==chart.getHeight()){const t=performance.now();chart.resize();element.dataset.blChartResizeMs=String(performance.now()-t);updateCursor();}});observer.observe(element);
+  return ()=>{observer.disconnect();optionReady.current=false;chart.dispose();instance.current=null;};
  },[updateCursor]);
- useEffect(()=>{instance.current?.setOption(option,{notMerge:true,lazyUpdate:false});updateCursor();},[option,updateCursor]);
+ useEffect(()=>{optionReady.current=false;const element=host.current;if(element)delete element.dataset.blChartOptionMs;updateCursor();const timer=setTimeout(()=>{const chart=instance.current;if(!chart||!element)return;const t=performance.now();chart.setOption(option,{notMerge:true,lazyUpdate:false});element.dataset.blChartOptionMs=String(performance.now()-t);optionReady.current=true;updateCursor();},0);return ()=>clearTimeout(timer);},[option,updateCursor]);
  useEffect(()=>{
   const chart=instance.current;if(!chart||!onSeek)return;
   const zr=chart.getZr();
   const handler=(e:{offsetX:number;offsetY:number})=>{
-   if(!chart.containPixel({gridIndex:0},[e.offsetX,e.offsetY]))return;
+   if(!optionReady.current||!chart.containPixel({gridIndex:0},[e.offsetX,e.offsetY]))return;
    const time=chart.convertFromPixel({xAxisIndex:0},e.offsetX);
    if(typeof time==='number'&&Number.isFinite(time))onSeek(time);
   };
@@ -65,7 +65,7 @@ export function Plots({session:s,dispatch,pidOnly=false}:{session:Session;dispat
  // Recompute only on committed identity or horizontal extent change, never on replay frames.
  const start=extent[0],end=extent[1],id=s.presentation.lane;
  const seek=useCallback((t:number)=>{if(s.replay.endS!==null&&t<=s.replay.endS)dispatch({type:'REPLAY',event:{type:'SEEK',timeS:t}});},[s.replay.endS,dispatch]);
- const heldData=useMemo(()=>{const keys=['rawNm','appliedNm','pNm','iNm','dNm','xIBeforeNm'] as const;return keys.map(key=>({key,value:r?heldSeries(r,id,key,[start,end]):null}));},[r,id,start,end]);
+ const heldData=useMemo(()=>{const keys=['rawNm','appliedNm','pNm','iNm','dNm','xIBeforeNm'] as const;if(!r)return [];const result=heldSeriesGroup(r,id,keys,[start,end]);return keys.map(key=>({key,value:result.ok?{ok:true as const,value:result.value.find(s=>s.key===key)!.points}:result}));},[r,id,start,end]);
  useEffect(()=>{let stopped=false;if(!r||pidOnly)return;
   const work=async()=>{const rows:StateData[]=[];for(const l of r.lanes){if(stopped)return;if(!l.trace)continue;const angle=await stateSeries(r,l.laneId,'ANGLE',[start,end],()=>stopped);if(stopped)return;const rate=await stateSeries(r,l.laneId,'RATE',[start,end],()=>stopped);rows.push({id:l.laneId,angle,rate});}if(!stopped)setData({result:r,extent:[start,end],rows});};void work();return()=>{stopped=true;};
  },[r,start,end,pidOnly]);

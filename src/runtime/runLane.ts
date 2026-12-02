@@ -14,6 +14,8 @@ import {TraceBuilder,TRACE_LIMITS} from './traceStore.js';
 export type LaneProgress=Readonly<{laneId:LaneId;acceptedSteps:number;acceptedTimeS:number;fraction:number}>;
 export type LaneHooks=Readonly<{
  buffers?:OperationBuffers;
+ /** Worker-owned cooperative proof after commitment, using the same validation. */
+ finalizeYieldTask?:()=>Promise<void>;
  cancelled?:()=>boolean;
  /** Must yield a macrotask in the worker; an already resolved promise is not sufficient. */
  yieldTask?:()=>Promise<void>;
@@ -188,7 +190,7 @@ export async function runLane(header:RunHeader,hooks:LaneHooks={}):Promise<LaneE
   await yieldTask();
   const final=terminal as Terminal|null;
   if(final===null)return outcome(laneId,'ENGINE_FAULT','Missing terminal transaction',null);
-  const trace=builder.finalize(final);
+  const trace=hooks.finalizeYieldTask?await builder.finalizeCooperative(final,hooks.finalizeYieldTask):builder.finalize(final);
   if(!trace.ok)return outcome(laneId,'ENGINE_FAULT','Accepted-prefix validation failed: '+trace.detail,null);
   if(trace.value.counts.acceptedSteps!==acceptedSteps||trace.value.counts.normalAttempts!==normalAttempts||trace.value.counts.commandCount!==commands||trace.value.counts.investigations!==investigations||trace.value.counts.diagnosticSteps!==diagnosticSteps||!equal(trace.value.terminal.lastState,state)){
    return outcome(laneId,'ENGINE_FAULT','Lane/trace accounting mismatch',null);
@@ -202,7 +204,7 @@ export async function runLane(header:RunHeader,hooks:LaneHooks={}):Promise<LaneE
    try{
     terminate('ENGINE_FAULT',detail);
     const final=terminal as Terminal|null;
-    if(final){const recovered=builder.finalize(final);if(recovered.ok)return outcome(laneId,final.reason,final.diagnostic,recovered.value);}
+    if(final){const recovered=hooks.finalizeYieldTask?await builder.finalizeCooperative(final,hooks.finalizeYieldTask):builder.finalize(final);if(recovered.ok)return outcome(laneId,final.reason,final.diagnostic,recovered.value);}
    }catch{/* invalid/unavailable prefix must not escape */}
   }
   return outcome(laneId,'ENGINE_FAULT',detail,null);

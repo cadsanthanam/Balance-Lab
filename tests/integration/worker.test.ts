@@ -184,3 +184,11 @@ describe('Wave 7B asynchronous worker host and client',()=>{
 });
 
 it('Wave 9B-B backing-store ownership counts aliases once and rejects over-budget before allocation',()=>{const b=new OperationBuffers(),a=new Uint8Array(128);b.retain('io',a.buffer);b.retain('io',a.subarray(8).buffer);expect(b.current.io).toBe(128);expect(()=>b.retain('trace',a.buffer)).toThrow(BufferLimitError);expect(()=>b.check('io',96*1024*1024)).toThrow(BufferLimitError);b.release(a.buffer);expect(b.current.total).toBe(0);expect(b.peak.io).toBe(128);});
+
+it('Wave 9B-D1 worker macrotask scheduling preserves cancellation and permits retry',async()=>{
+ const f=portFixture(),c=f.client;try{let issued=false;const result=await c.start(binding(),{progress:p=>{if(!issued&&p.phase==='SIMULATE'){issued=true;c.cancel();}}});
+ const terminal=get(result);expect(issued).toBe(true);expect(terminal.type).toBe('CANCELLED');if(terminal.type==='CANCELLED'&&terminal.payload.result)c.release(terminal.payload.result);
+ expect(c.resources.totalBoundBytes).toBe(0);expect(get(await c.preview(binding(),9)).type).toBe('PREVIEW_RESULT');
+ const observation=f.observations.find(x=>x.operation==='START')!;expect(observation.cancelToTerminalMs).not.toBeNull();expect(observation.detached).toBe(true);
+ }finally{c.dispose();}
+},180000);

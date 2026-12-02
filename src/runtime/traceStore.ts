@@ -100,7 +100,7 @@ function validateTransaction(c:Context,tx:PidTransaction,x:State,start:number,in
  const expected=get(stepPid(sample,{xINm:integral},c.lane.gain.gains,c.c.tsUs,c.c.capNm,c.lane.antiWindup));
  requireThat(equalsNumbers(txNumbers(tx,start,0),txNumbers(expected,start,0))&&equalsNumbers(txFlags(tx,false),txFlags(expected,false)),'Controller transaction inconsistent with header or prior integral');
 }
-function validateSegment(c:Context,s:Segment,end:State,tx:PidTransaction,partialAllowed:boolean):void{
+function validateSegment(c:Context,s:Segment,end:State,tx:PidTransaction,partialAllowed:boolean){
  requireThat(validState(s.x0)&&validState(s.x1Trial)&&validState(s.f0)&&validState(s.f1)&&validState(end)&&finite(s.t0S,s.t1S,s.trialDtS,s.qEnd,s.dNm),'Nonfinite segment');
  requireThat(s.qEnd>0&&s.qEnd<=1&&s.t1S>s.t0S&&(s.qEnd===1||partialAllowed),'Invalid accepted segment domain');
  const startUs=tick(s.t0S),scheduled=get(nextStep(startUs,tx.observation.timeUs+c.c.tsUs,c.c.hmaxUs));
@@ -108,7 +108,7 @@ function validateSegment(c:Context,s:Segment,end:State,tx:PidTransaction,partial
  requireThat(s.dNm===get(disturbanceAtTick(startUs,c.c.disturbanceNm)),'Incorrect held disturbance');
  requireThat(same(s.f0,get(derivative(c.p,s.x0,tx.appliedNm,s.dNm)))&&same(s.f1,get(derivative(c.p,s.x1Trial,tx.appliedNm,s.dNm))),'Physical derivative mismatch');
  const d=get(denseFromSegment(s));
- requireThat(same(end,get(evaluateDense(d,s.qEnd))),'Accepted endpoint differs from original dense basis');
+ requireThat(same(end,get(evaluateDense(d,s.qEnd))),'Accepted endpoint differs from original dense basis');return d;
 }
 function markersAt(timeUs:number,amplitude:number):Marker[]{
  const out:Marker[]=[];
@@ -166,13 +166,13 @@ function* validateTraceSteps(input:unknown):Generator<void,Result<TraceStore>,vo
    }
    requireThat(active&&s.t1S<=active.t1S,'Segment beyond command extent');
    const lastSegment=j===c.segmentCount-1,isEvent=lastSegment&&terminal.reason==='TILT_LIMIT';
-   validateSegment(ctx,s,pair(end.thetaRad,end.omegaRadS),active.transaction,isEvent);
-   const proof=get(locateTrialEvent(get(denseFromSegment(s))));
+   const dense=validateSegment(ctx,s,pair(end.thetaRad,end.omegaRadS),active.transaction,isEvent);
+   const proof=get(locateTrialEvent(dense));
    requireThat(isEvent?proof.contact!==null:proof.contact===null,'Physical event inconsistent with accepted segment');
    if(proof.nearGrazing&&!isEvent)requireThat(t.eventDiagnostics.some(v=>v.trialStartS===s.t0S&&v.disposition==='NO_EVENT_CONFIRMED'),'Missing near-grazing no-event investigation');
    if(!isEvent)requireThat(Math.abs(end.thetaRad)<TILT_LIMIT_RAD,'Accepted nonterminal tilt state');
    if(s.qEnd===1)expectedMarkers.push(...markersAt(tick(s.t1S),ctx.c.disturbanceNm));
-   if(lastSegment||segmentAt(t,j+1).commandIndex!==s.commandIndex)requireThat(s.t1S===active.t1S,'Command end differs from referenced segments');
+   if(lastSegment||t.segments[(j+1)*NW+12]!==s.commandIndex)requireThat(s.t1S===active.t1S,'Command end differs from referenced segments');
    priorState=end;
   }
   requireThat(prevCommand===c.commandCount-1,'Unreferenced commands');
@@ -276,7 +276,7 @@ export class TraceBuilder{
    this.endS=s.t1S;this.partial=s.qEnd<1;this.lastState=pair(end[0],end[1]);this.n++;return ok(this.n);
   }catch(e){return fail(message(e),'ENGINE_FAULT');}
  }
- finalize(terminal:Terminal):Result<TraceStore>{
+ private compact(terminal:Terminal):Result<TraceStore>{
   try{
    this.ensureOpen();this.closed=true;
    requireThat(terminal.tS===this.endS&&same(terminal.lastState,this.lastState),'Terminal does not match accepted prefix');
@@ -287,11 +287,17 @@ export class TraceBuilder{
    this.buffers?.check('trace',used);
    const columns={states:this.states.slice(0,SW*counts.stateCount),segments:this.segments.slice(0,NW*this.n),commandNumbers:this.commandNumbers.slice(0,CW*this.commands),commandFlags:this.commandFlags.slice(0,FW*this.commands)};
    for(const a of Object.values(columns))this.buffers?.retain('trace',a.buffer);
-   const result=validateTrace({header:this.header,counts,...columns,markers:Object.freeze([...this.markers]),terminal:cloneMetadata(terminal),eventDiagnostics:Object.freeze([...this.investigations])});
-   if(!result.ok)for(const a of Object.values(columns))this.buffers?.release(a.buffer);
-   return result;
+   return ok({header:this.header,counts,...columns,markers:Object.freeze([...this.markers]),terminal:cloneMetadata(terminal),eventDiagnostics:Object.freeze([...this.investigations])});
   }catch(e){return fail(message(e),e instanceof BufferLimitError?'RESOURCE_LIMIT':'ENGINE_FAULT');}
   finally{this.releaseScratch();}
+ }
+ private releaseCompacted(t:TraceStore){for(const a of [t.states,t.segments,t.commandNumbers,t.commandFlags])this.buffers?.release(a.buffer);}
+ finalize(terminal:Terminal):Result<TraceStore>{const t=this.compact(terminal);if(!t.ok)return t;const result=validateTrace(t.value);if(!result.ok)this.releaseCompacted(t.value);return result;}
+ /** The physical terminal is already committed. Yield during complete admission, but
+  * never discard an established terminal because cancellation arrives during proof. */
+ async finalizeCooperative(terminal:Terminal,yieldTask:()=>Promise<void>):Promise<Result<TraceStore>>{
+  const t=this.compact(terminal);if(!t.ok)return t;
+  try{const result=await validateTraceCooperative(t.value,yieldTask);if(!result.ok)this.releaseCompacted(t.value);return result;}catch(e){this.releaseCompacted(t.value);return fail(message(e),'ENGINE_FAULT');}
  }
 }
 /** O(1) shape checks prevent detached-buffer access; semantic admission is explicit once per owner. */

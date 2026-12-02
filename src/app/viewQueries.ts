@@ -97,11 +97,17 @@ export async function stateSeries(r:RenderResult,id:LaneId,axis:'ANGLE'|'RATE',e
   require(out.size<=2000,'Display point cap');return ok(Object.freeze([...out.values()].sort((a,b)=>a.timeS-b.timeS).map(p=>point(p.timeS,radiansToDegrees(p.value),p.side,radiansToDegrees(p.uncertainty)))));
  }catch(e){return error(new Error('Extrema not resolved; display unavailable for this series/window: '+(e instanceof Error?e.message:'query failure')));}
 }
-export function heldSeries(r:RenderResult,id:LaneId,key:'rawNm'|'appliedNm'|'pNm'|'iNm'|'dNm'|'xIBeforeNm',extent:Extent):Result<readonly PlotPoint[]>{
- try{const t=findTrace(r,id);require(extent.every(Number.isFinite)&&extent[0]>=0&&extent[1]<=8&&extent[1]>=extent[0],'Invalid extent');const out:PlotPoint[]=[];
-  for(let offset=0;offset<t.counts.commandCount;offset+=100)for(const c of take(pageCommands(t,offset,100)).records){const a=Math.max(c.t0S,extent[0]),b=Math.min(c.t1S,extent[1]);if(b<=a)continue;out.push(point(a,c.transaction[key],'RIGHT_LIMIT'),point(b,c.transaction[key],'LEFT_LIMIT'));}
-  require(out.length<=3200,'Held command point cap');return ok(Object.freeze(out));
+export type HeldKey='rawNm'|'appliedNm'|'pNm'|'iNm'|'dNm'|'xIBeforeNm';
+/** One bounded page traversal for the selected lane, preserving every held edge. */
+export function heldSeriesGroup<K extends HeldKey>(r:RenderResult,id:LaneId,keys:readonly K[],extent:Extent):Result<readonly Readonly<{key:K;points:readonly PlotPoint[]}>[]>{
+ try{const t=findTrace(r,id);require(extent.every(Number.isFinite)&&extent[0]>=0&&extent[1]<=8&&extent[1]>=extent[0],'Invalid extent');require(keys.length>=1&&keys.length<=6&&new Set(keys).size===keys.length,'Invalid held series population');
+  const series=keys.map(key=>({key,points:[] as PlotPoint[]}));
+  for(let offset=0;offset<t.counts.commandCount;offset+=100)for(const c of take(pageCommands(t,offset,100)).records){const a=Math.max(c.t0S,extent[0]),b=Math.min(c.t1S,extent[1]);if(b<=a)continue;for(const s of series)s.points.push(point(a,c.transaction[s.key],'RIGHT_LIMIT'),point(b,c.transaction[s.key],'LEFT_LIMIT'));}
+  require(series.every(s=>s.points.length<=3200),'Held command point cap');return ok(Object.freeze(series.map(s=>Object.freeze({key:s.key,points:Object.freeze(s.points)}))));
  }catch(e){return error(e);}
+}
+export function heldSeries(r:RenderResult,id:LaneId,key:HeldKey,extent:Extent):Result<readonly PlotPoint[]>{
+ const result=heldSeriesGroup(r,id,[key],extent);return result.ok?ok(result.value[0]!.points):result;
 }
 
 

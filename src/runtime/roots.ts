@@ -120,6 +120,12 @@ export type RootOptions=Readonly<{lo?:number;hi?:number;level?:number;trialDtS?:
 function fault(code:'ANALYSIS_UNAVAILABLE'|'NUMERICAL_FAULT'|'CANCELLED',detail:string):Result<never>{return {ok:false,code,detail,field:null};}
 const empty=(kind:'NONE'|'ALL'):Result<RootSet>=>({ok:true,value:Object.freeze({kind,roots:Object.freeze([])})});
 export function exactPolynomialSign(c:readonly number[],level:number,q:number,derivative=false):number{
+ // Strict outward enclosure is an exact sign certificate, not a rounded sign test.
+ // An enclosure containing zero always falls through to the original rational proof.
+ if(Array.isArray(c)&&c.length>=1&&c.length<=4&&c.every(Number.isFinite)&&Number.isFinite(level)&&Number.isFinite(q)&&q>=0&&q<=1){
+  if(q===0){const x=derivative?(c[1]??0):c[0]!,y=derivative?0:level;return x<y?-1:x>y?1:0;}
+  const certified=intervalSign(c,level,q,q,derivative);if(certified!==null)return certified;
+ }
  const b=new Exact(()=>false);let p=c.map(v=>b.from(v));
  if(derivative)p=b.derivative(p);else p[0]=b.minus(p[0]??ZERO,b.from(level));
  return sign(b.eval(b.integerize(b.trim(p)),b.from(q)));

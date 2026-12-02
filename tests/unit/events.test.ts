@@ -1,6 +1,6 @@
 import {describe,it,expect} from 'vitest';
 import type {Result,State} from '../../src/core/contracts.js';
-import {realRoots,nextUp} from '../../src/runtime/roots.js';
+import {realRoots,nextUp,nextDown,exactPolynomialSign} from '../../src/runtime/roots.js';
 import {createDense} from '../../src/runtime/dense.js';
 import {locateTrialEvent,resolveTrialEvent,TILT_LIMIT_RAD} from '../../src/runtime/events.js';
 import {rk4Step} from '../../src/runtime/rk4.js';
@@ -47,4 +47,14 @@ describe('physical first contact',()=>{
   const v=resolveTrialEvent(d,s,f,0,0,0);expect(v.fault).toBeNull();expect(v.contact?.qualityFlags).toContain('REFINEMENT_CONFIRMED');expect(v.investigation?.diagnosticAttempts).toBeLessThanOrEqual(6);
   expect(resolveTrialEvent(d,s,f,0,0,128).fault?.code).toBe('RESOURCE_LIMIT');
  });
+});
+
+it('certified endpoint sign uses strict enclosure or exact fallback, including cancellation-prone coefficients',()=>{
+ for(const [c,level,q,sign] of [
+  [[1,2,3,4],0,1,1],[[0,0,0,0],0,1,0],[[1,-1],0,1,0],
+  [[1,Number.MIN_VALUE,-1],0,1,1],[[1,-Number.MIN_VALUE,-1],0,1,-1],
+  [[nextUp(1)],1,0,1],[[nextDown(1)],1,0,-1]
+ ] as const)expect(exactPolynomialSign(c,level,q)).toBe(sign);
+ expect(exactPolynomialSign([0,0,1],0,0,true)).toBe(0);
+ expect(exactPolynomialSign([0,-1,1],0,.5,true)).toBe(0);
 });

@@ -11,7 +11,7 @@ import {sampleAt} from '../../src/runtime/traceStore.js';
 import {initSession,draftFrom,reduceSession} from '../../src/app/session.js';
 import type {Session} from '../../src/app/session.js';
 import {resetReplay,replayReduce} from '../../src/app/replay.js';
-import {snapshot,statePage,commandPage,pageAtTime,stateSeries,heldSeries,metricRows,FIT,zoom} from '../../src/app/viewQueries.js';
+import {snapshot,statePage,commandPage,pageAtTime,stateSeries,heldSeries,heldSeriesGroup,metricRows,FIT,zoom} from '../../src/app/viewQueries.js';
 import {pivotPoint,Pendulum} from '../../src/ui/Pendulum.js';
 import {PolePlot,poleExtent} from '../../src/ui/PolePlot.js';
 import {laneStyle,plotPath,Plots} from '../../src/ui/Plots.js';
@@ -177,3 +177,10 @@ describe('Wave 8D render ownership',()=>{
   revokeResult(original);expect(snapshot(r,'lane-1',0).ok).toBe(false);
  },180000);
 });
+
+it('grouped held histories preserve the exact single-series intervals and boundary sides',async()=>{
+ const r=await fixture(),keys=['rawNm','appliedNm','pNm','iNm','dNm','xIBeforeNm'] as const;
+ for(const extent of [FIT,[.0025,.0125] as const,[7.999,8] as const]){
+  const group=get(heldSeriesGroup(r,'lane-1',keys,extent));for(const s of group)expect(s.points).toEqual(get(heldSeries(r,'lane-1',s.key,extent)));
+ }
+},180000);

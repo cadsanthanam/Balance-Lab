@@ -13,6 +13,15 @@ import {OperationBuffers,BufferLimitError} from '../runtime/traceStore.js';
 export type WorkerResourceObservation=Readonly<{operation:string;phases:readonly PhaseObservation[];peak:OperationBuffers['peak'];transferredBytes:number;detached:boolean;releasedBytes:number;elapsedMs:number;cancelToTerminalMs:number|null}>;
 export type EnginePort=Readonly<{post:(message:WorkerOutput,transfer:ArrayBuffer[])=>void;close:()=>void;fatal:(detail:string)=>void;observeResources?:(sample:WorkerResourceObservation)=>void}>;
 const task=()=>new Promise<void>(r=>setTimeout(r,0));
+/** Each call still yields a macrotask. Avoid nested-timer clamping for most
+ * checkpoints, periodically yielding to timers as well. No solver decisions
+ * depend on elapsed time; the channel is operation-scoped and always closed. */
+function operationTasks(){
+ if(typeof MessageChannel!=='function')return {yieldTask:task,close:()=>{}};
+ const channel=new MessageChannel();let resolve: (()=>void)|null=null,sequence=0;
+ channel.port1.onmessage=()=>{const r=resolve;resolve=null;r?.();};
+ return {yieldTask:()=>++sequence%8===0?task():new Promise<void>(r=>{resolve=r;channel.port2.postMessage(null);}),close:()=>{channel.port1.close();channel.port2.close();}};
+}
 function take<T>(v:Result<T>):T{if(!v.ok)throw new OperationError(v.code,v.detail,v.field);return v.value;}
 class OperationError extends Error{constructor(readonly code:ErrorCode,message:string,readonly field:string|null=null){super(message);}}
 function require(v:unknown,detail:string):asserts v{if(!v)throw new OperationError('INVALID_EVIDENCE',detail);}
@@ -27,13 +36,13 @@ export function createEngineHost(port:EnginePort,ctx:AssemblyContext,baselineMan
   const p=await preflight(b,d.value,ctx,h);return p.ok?{ok:true,value:{resolvedExperiment:p.value.resolvedExperiment,reports:p.value.preflightReports.map(l=>l.preflight)}}:p;
  }};
  async function execute(e:InputIngress,op:NonNullable<typeof active>){
-  const id=op.id,buffers=new OperationBuffers(),phases:PhaseObservation[]=[],started=performance.now(),h={observePhase:(p:PhaseObservation)=>{phases.push(p);},buffers,cancelled:()=>op.cancelled||disposed,yieldTask:task};let last=-Infinity,transferredBytes=0,detached=true,terminalAt:number|null=null;
+  const id=op.id,buffers=new OperationBuffers(),phases:PhaseObservation[]=[],started=performance.now(),scheduler=operationTasks(),h={observePhase:(p:PhaseObservation)=>{phases.push(p);},buffers,cancelled:()=>op.cancelled||disposed,yieldTask:scheduler.yieldTask,finalizeYieldTask:scheduler.yieldTask};let last=-Infinity,transferredBytes=0,detached=true,terminalAt:number|null=null;
   const progress=(p:Progress)=>{const now=performance.now();if(now-last>=100&&active===op&&!disposed){last=now;send(id,'PROGRESS',p);}};
   const final=(type:WorkerOutput['type'],payload:WorkerOutput['payload'],transfer:ArrayBuffer[]=[])=>{if(active!==op||disposed)return;transferredBytes=transfer.reduce((n,b)=>n+b.byteLength,0);send(id,type,payload,transfer);detached=transfer.every(b=>b.byteLength===0);for(const b of transfer)buffers.release(b);terminalAt=performance.now();active=null;};
   const checkCancel=()=>{if(h.cancelled())throw new OperationError('CANCELLED','Operation cancelled');};
   const resultTransfer=(r:ExperimentResult)=>[...take(traceBuffers(r))];
   try{
-   await task();checkCancel();
+   await h.yieldTask();checkCancel();
    switch(e.type){
     case 'START':{
      const a=take(await assemble(id.requestId,e.payload,id.requestHash,ctx,{...h,onProgress:progress,onPreflight:p=>send(id,'PREFLIGHT',{preflightReports:p.preflightReports,resolvedExperiment:p.resolvedExperiment})}));
@@ -57,7 +66,7 @@ export function createEngineHost(port:EnginePort,ctx:AssemblyContext,baselineMan
    }
   }catch(e){if(active!==op||disposed)return;const x=e instanceof OperationError?e:new OperationError(e instanceof BufferLimitError?'RESOURCE_LIMIT':'ENGINE_FAULT',e instanceof Error?e.message:'Worker failure');
    if(x.code==='CANCELLED')final('CANCELLED',{result:null});else final('FAULT',{code:x.code,detail:x.message,field:x.field,result:null});
-  }finally{const peak=buffers.peak;buffers.clear();if(active===op)active=null;try{port.observeResources?.({operation:e.type,phases:Object.freeze(phases),peak,transferredBytes,detached,releasedBytes:buffers.current.total,elapsedMs:performance.now()-started,cancelToTerminalMs:op.cancelAt!==null&&terminalAt!==null?terminalAt-op.cancelAt:null});}catch{/* instrumentation only */}}
+  }finally{scheduler.close();const peak=buffers.peak;buffers.clear();if(active===op)active=null;try{port.observeResources?.({operation:e.type,phases:Object.freeze(phases),peak,transferredBytes,detached,releasedBytes:buffers.current.total,elapsedMs:performance.now()-started,cancelToTerminalMs:op.cancelAt!==null&&terminalAt!==null?terminalAt-op.cancelAt:null});}catch{/* instrumentation only */}}
  }
  return Object.freeze({receive:(message:unknown)=>{
   if(disposed)return;const c=readCorrelation(message);if(!c.ok){port.fatal(c.detail);stop();return;}

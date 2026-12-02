@@ -181,6 +181,97 @@ jobs:
         run: |
           set -euo pipefail
           npm test -- --reporter=verbose 2>&1 | tee evidence/wave4/typescript-tests.txt
+      - name: Paired Wave 9B-D1 source benchmark and exact scientific parity
+        if: always() && steps.jsinstall.outcome == 'success'
+        run: |
+          set -euo pipefail
+          baseline=0b3d4f4e0cf2546c014d90a9ecf11921730eacd9
+          git merge-base --is-ancestor "$baseline" HEAD
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          mkdir -p "$work/baseline" evidence/wave4
+          git archive "$baseline" | tar -xf - -C "$work/baseline"
+          cmp package-lock.json "$work/baseline/package-lock.json"
+          ln -s "$PWD/node_modules" "$work/baseline/node_modules"
+          ./node_modules/.bin/tsc --project "$work/baseline/tsconfig.json" --noEmit false --outDir "$work/baseline/.qualification-build"
+          ./node_modules/.bin/tsc --noEmit false --outDir .qualification-build
+          cat > "$work/paired.mjs" <<'JS'
+          import fs from 'node:fs';
+          import assert from 'node:assert/strict';
+          import os from 'node:os';
+          import {createHash} from 'node:crypto';
+          import {pathToFileURL} from 'node:url';
+          import {Session} from 'node:inspector/promises';
+          import {MessageChannel} from 'node:worker_threads';
+          const [before,after,evidence,baseSha,candidateSha]=process.argv.slice(2);
+          async function load(dir){
+            const get=p=>import(pathToFileURL(dir+'/src/'+p).href);
+            return {engine:await get('workers/engine.worker.js'),client:await get('app/workerClient.js'),config:await get('experiments/config.js'),presets:await get('experiments/presets.js'),roots:await get('runtime/roots.js'),views:await get('app/viewQueries.js')};
+          }
+          const versions={baseline:await load(before),candidate:await load(after)};
+          const take=r=>{assert.equal(r.ok,true,r.detail);return r.value;};
+          const ctx={engineBuildId:'a'.repeat(64),artifactManifestSha256:'b'.repeat(64),fixed:null,model:null},manifest='c'.repeat(64);
+          const preset=take(versions.baseline.presets.makePreset('EXP-02'));
+          const scheduled={laneId:'lane-1',gainSpec:{sourceId:'BL.GAIN.SCHEDULED.1'},antiWindup:'CONDITIONAL'};
+          const cases=[
+            {id:'equilibrium-1ms',config:{...preset,theta0Rad:0,disturbanceNm:0,hmaxUs:1000,comparisonFactor:'GAIN_SOURCE',lanes:[scheduled]}},
+            {id:'disturbed-1ms',config:{...preset,theta0Rad:.08,disturbanceNm:.01,hmaxUs:1000,comparisonFactor:'GAIN_SOURCE',lanes:[scheduled]}},
+            {id:'four-manual-event-0.25ms',config:{...preset,theta0Rad:25*Math.PI/180,disturbanceNm:0,capNm:2,hmaxUs:250,comparisonFactor:'MANUAL_GAINS',lanes:[0,.1,.2,.3].map((kp,i)=>({laneId:'lane-'+(i+1),gainSpec:{sourceId:'BL.GAIN.MANUAL.1',gains:{kp,ki:0,kd:0}},antiWindup:'CONDITIONAL'}))}}
+          ];
+          function setup(mod){
+            let host;const observations=[];
+            const client=new mod.client.WorkerClient(ctx,()=>{
+              const {port1,port2}=new MessageChannel();
+              const handle={onmessage:null,onerror:null,onmessageerror:null,postMessage:(v,t)=>port1.postMessage(v,t),terminate:()=>{host.dispose();port1.close();port2.close();}};
+              host=mod.engine.createEngineHost({post:(v,t)=>port2.postMessage(v,t),close:()=>port2.close(),fatal:d=>{throw Error(d);},observeResources:o=>observations.push(o)},ctx,manifest);
+              port2.on('message',v=>host.receive(v));port1.on('message',v=>handle.onmessage?.({data:v}));return handle;
+            });
+            return {client,observations};
+          }
+          // RunBinding must contain only the three frozen public fields.
+          async function run(mod,c){
+            const {client,observations}=setup(mod),config=take(mod.config.commitDraft(c.config));
+            try{
+              const t=performance.now(),r=take(await client.start({config,engineBuildId:ctx.engineBuildId,artifactManifestSha256:ctx.artifactManifestSha256}));
+              const elapsedMs=performance.now()-t;
+              assert.equal(r.type,'RESULT');assert.equal(r.payload.result.comparisonStatus,'COMPLETE');
+              assert.ok(r.payload.result.lanes.every(l=>l.trace!==null));
+              return {result:r.payload.result,elapsedMs,transport:client.startObservation,worker:observations.find(o=>o.operation==='START')};
+            }finally{client.dispose();}
+          }
+          const report={schema:'BL.PAIRED.DIAGNOSTIC.1',qualification:'NOT_ESTABLISHED',baseline:baseSha,candidate:candidateSha,environment:{node:process.version,platform:process.platform,arch:process.arch,cpus:os.availableParallelism(),cpuModel:os.cpus()[0]?.model},scope:'Same-run Node MessagePort host/client, not browser or physical-device timing; identical synthetic binding for source parity',cases:[],signComparisons:0};
+          const file=evidence+'/wave9b-d1-paired.json';
+          const flush=()=>fs.writeFileSync(file,JSON.stringify(report,null,2));
+          function parity(a,b){assert.deepStrictEqual(a.result,b.result);const hash=createHash('sha256');for(const l of a.result.lanes){for(const col of [l.trace.states,l.trace.segments,l.trace.commandNumbers,l.trace.commandFlags])hash.update(new Uint8Array(col.buffer,col.byteOffset,col.byteLength));}return hash.digest('hex');}
+          try{
+            // Exact endpoint and interior sign parity with the unmodified rational baseline.
+            for(const c of [[1,2,3,4],[0,0,0,0],[1,-1],[1,Number.MIN_VALUE,-1],[1,-Number.MIN_VALUE,-1],[-.25,1,-1],[-.125,.75,-1.5,1]])for(const q of [0,.25,.5,.75,1])for(const level of [-Math.PI/2,0,Math.PI/2])for(const derivative of [false,true]){
+              assert.equal(versions.candidate.roots.exactPolynomialSign(c,level,q,derivative),versions.baseline.roots.exactPolynomialSign(c,level,q,derivative));report.signComparisons++;
+            }
+            for(const c of cases){
+              const row={id:c.id,samples:[],parity:'NOT_ESTABLISHED',warmup:null};report.cases.push(row);
+              const a=await run(versions.baseline,c),b=await run(versions.candidate,c);row.warmup={baselineMs:a.elapsedMs,candidateMs:b.elapsedMs,traceSha256:parity(a,b)};
+              for(let i=0;i<3;i++){
+                const pair={};
+                for(const variant of i%2===0?['baseline','candidate']:['candidate','baseline'])pair[variant]=await run(versions[variant],c);
+                const digest=parity(pair.baseline,pair.candidate);
+                assert.equal(digest,row.warmup.traceSha256);
+                const metadata=x=>({elapsedMs:x.elapsedMs,transport:x.transport,worker:x.worker});
+                row.samples.push({order:i%2===0?'baseline-first':'candidate-first',traceSha256:digest,baseline:metadata(pair.baseline),candidate:metadata(pair.candidate)});flush();
+              }
+              const median=xs=>xs.slice().sort((x,y)=>x-y)[1],p95=xs=>{const s=xs.slice().sort((x,y)=>x-y);return s[1]+.9*(s[2]-s[1]);};
+              row.statistics=Object.fromEntries(['baseline','candidate'].map(k=>{const xs=row.samples.map(s=>s[k].elapsedMs);return [k,{medianMs:median(xs),p95Ms:p95(xs)}];}));
+              row.parity='EXACT_COMPLETE_RESULT_AND_TRACE_BYTES';flush();
+            }
+            // Sampling profiles are separate from unprofiled timings; do not count
+            // profiler overhead as production runtime.
+            for(const variant of ['baseline','candidate']){
+              const s=new Session();s.connect();try{await s.post('Profiler.enable');await s.post('Profiler.start');await run(versions[variant],cases[1]);const {profile}=await s.post('Profiler.stop');fs.writeFileSync(evidence+'/wave9b-d1-'+variant+'.cpuprofile',JSON.stringify(profile));}finally{s.disconnect();}
+            }
+            report.completed=true;
+          }finally{flush();}
+          JS
+          node "$work/paired.mjs" "$work/baseline/.qualification-build" "$PWD/.qualification-build" "$PWD/evidence/wave4" "$baseline" "$(git rev-parse HEAD)"
       - name: Independent locked Python reference tests
         if: always()
         run: |
