@@ -58,3 +58,18 @@ it('certified endpoint sign uses strict enclosure or exact fallback, including c
  expect(exactPolynomialSign([0,0,1],0,0,true)).toBe(0);
  expect(exactPolynomialSign([0,-1,1],0,.5,true)).toBe(0);
 });
+
+describe('Wave 9B-D2A binary64 adjacent-value parity',()=>{
+ it('matches original BigUint64 arithmetic across boundaries and 16384 deterministic bit patterns',()=>{
+  const v=new DataView(new ArrayBuffer(8));
+  function reference(x:number){if(x===Infinity||Number.isNaN(x))return x;if(x===0)return Number.MIN_VALUE;v.setFloat64(0,x);v.setBigUint64(0,v.getBigUint64(0)+(x>0?1n:-1n));return v.getFloat64(0);}
+  const check=(x:number)=>{expect(Object.is(nextUp(x),reference(x))).toBe(true);expect(Object.is(nextDown(x),-reference(-x))).toBe(true);};
+  for(const x of [0,-0,NaN,Infinity,-Infinity,Number.MIN_VALUE,-Number.MIN_VALUE,2**-1022,-(2**-1022),1,-1,Number.MAX_VALUE,-Number.MAX_VALUE,2**32,2**-32])check(x);
+  for(const bits of [0x000fffffffffffffn,0x0010000000000000n,0x3ff00000ffffffffn,0x3ff0000100000000n,0xbff00000ffffffffn,0xbff0000100000000n,0x7fefffffffffffffn,0xffefffffffffffffn]){
+   v.setBigUint64(0,bits);check(v.getFloat64(0));
+  }
+  let seed=0x91e10da5;
+  const word=()=>{seed^=seed<<13;seed^=seed>>>17;seed^=seed<<5;return seed>>>0;};
+  for(let i=0;i<16384;i++){v.setUint32(0,word());v.setUint32(4,word());check(v.getFloat64(0));}
+ });
+});

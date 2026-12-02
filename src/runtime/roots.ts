@@ -100,9 +100,16 @@ class Exact {
   const v=this.nearest(x),c=this.cmp(this.from(v),x);return upper&&c<0?nextUp(v):!upper&&c>0?nextDown(v):v;
  }
 }
+// Eight bytes of realm-local scratch, used only by this synchronous, callback-free
+// routine. Explicit big-endian words implement the identical binary64 bit step.
+const adjacentBits=new DataView(new ArrayBuffer(8));
 export function nextUp(x:number):number{
  if(x===Infinity||Number.isNaN(x))return x;if(x===0)return Number.MIN_VALUE;
- const v=new DataView(new ArrayBuffer(8));v.setFloat64(0,x);v.setBigUint64(0,v.getBigUint64(0)+(x>0?1n:-1n));return v.getFloat64(0);
+ const v=adjacentBits;v.setFloat64(0,x,false);
+ let hi=v.getUint32(0,false),lo=v.getUint32(4,false);
+ if(x>0){lo=(lo+1)>>>0;if(lo===0)hi=(hi+1)>>>0;}
+ else{if(lo===0)hi=(hi-1)>>>0;lo=(lo-1)>>>0;}
+ v.setUint32(0,hi,false);v.setUint32(4,lo,false);return v.getFloat64(0,false);
 }
 export function nextDown(x:number):number{return -nextUp(-x);}
 type Bounds=readonly [number,number];
