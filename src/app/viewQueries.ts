@@ -70,15 +70,17 @@ export async function stateSeries(r:RenderResult,id:LaneId,axis:'ANGLE'|'RATE',e
   if(start>end)return ok(Object.freeze([]));const at=(s:number)=>point(s,take(sampleAt(t,s)).state[k]);
   const reserved=new Map<number,PlotPoint>();for(const x of [start,end,...t.markers.filter(m=>m.kind==='PULSE_START'||m.kind==='PULSE_END').map(m=>ticksToSeconds(m.tUs))])if(x>=start&&x<=end)reserved.set(x,at(x));
   if(start===end)return ok(Object.freeze([...reserved.values()].map(p=>point(p.timeS,radiansToDegrees(p.value)))));
-  const n=Math.floor((2000-reserved.size)/4),out=new Map(reserved);let j=0;
+  const n=Math.floor((2000-reserved.size)/4),out=new Map(reserved);let j=0,work=0;
+  const yieldDisplay=()=>new Promise<void>(resolve=>setTimeout(resolve,0));
   const add=(p:PlotPoint)=>{const old=out.get(p.timeS);require(!old||old.value===p.value,'Conflicting dense/stored endpoint');out.set(p.timeS,p);};
   for(let b=0;b<n;b++){
    if(cancelled())return {ok:false,code:'CANCELLED',detail:'Display query cancelled',field:null};
-   if(b%16===0)await new Promise<void>(resolve=>setTimeout(resolve,0));
+   if(b===0||++work>=128){work=0;await yieldDisplay();if(cancelled())return {ok:false,code:'CANCELLED',detail:'Display query cancelled',field:null};}
    const a=start+(end-start)*b/n,z=b===n-1?end:start+(end-start)*(b+1)/n;
    const first=at(a),last=at(z),candidates:PlotPoint[]=[first,last];
    while(j<t.counts.segmentCount&&take(readSegment(t,j)).t1S<=a)j++;
    for(let i=j;i<t.counts.segmentCount;i++){
+    if(++work>=128){work=0;await yieldDisplay();if(cancelled())return {ok:false,code:'CANCELLED',detail:'Display query cancelled',field:null};}
     const s=take(readSegment(t,i));if(s.t0S>=z)break;const o=take(acceptedOverlap(s,{startS:a,endS:z}));if(!o)continue;
     const d=take(denseFromSegment(s)),c=k===0?d.theta:d.omega;
     for(const [q,time] of [[o.qL,o.leftS],[o.qR,o.rightS]] as const){const v=evaluateCubic(c,q),stored=at(time);require(Math.abs(v-stored.value)<=64*Number.EPSILON*Math.max(1,Math.abs(v),Math.abs(stored.value)),'Dense endpoint mismatch');candidates.push(stored);}

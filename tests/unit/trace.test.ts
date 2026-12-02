@@ -7,7 +7,7 @@ import {stepPid} from '../../src/control/pid.js';
 import {rk4Step} from '../../src/runtime/rk4.js';
 import {nextStep} from '../../src/runtime/schedule.js';
 import {analyzeStability} from '../../src/control/stability.js';
-import {TraceBuilder,validateTrace,sampleAt,pageStates,pageCommands,readSegment} from '../../src/runtime/traceStore.js';
+import {TraceBuilder,validateTrace,validateTraceCooperative,sampleAt,pageStates,pageCommands,readSegment} from '../../src/runtime/traceStore.js';
 function get<T>(r:Result<T>):T{if(!r.ok)throw Error(r.detail);return r.value;}
 const ZERO:State=[0,0],HASH='0'.repeat(64);
 function fixture(tsUs:ExperimentConfig['tsUs']=5000,disturbanceNm=0):RunHeader{
@@ -123,5 +123,20 @@ describe('semantic trace ingress rejects corrupted evidence',()=>{
  it('rejects speculative partial segment and forged integral commitment at non-sample',()=>{
   const t=structuredClone(makeTrace(1000));t.segments[3]=.5;expect(validateTrace(t).ok).toBe(false);
   const u=structuredClone(makeTrace(1000));u.commandFlags[2]=1;expect(validateTrace(u).ok).toBe(false);
+ });
+});
+
+describe('Wave 9B-C cooperative trace admission',()=>{
+ it('shares the complete owner validation, preserves data and yields without partial publication',async()=>{
+  const source=makeTrace(300000),a=structuredClone(source),b=structuredClone(source);let yields=0,slices=0;
+  expect(sampleAt(a,0).ok).toBe(false);
+  const r=await validateTraceCooperative(a,async()=>{yields++;expect(sampleAt(a,0).ok).toBe(false);},()=>true,()=>{slices++;});
+  expect(r).toEqual(validateTrace(b));expect(yields).toBe(2);expect(slices).toBe(3);expect(get(sampleAt(a,.3))).toEqual(get(sampleAt(b,.3)));
+ });
+ it('rejects late corruption and abandoned admission without exposing either trace',async()=>{
+  const late=structuredClone(makeTrace(300000));late.segments[(late.counts.segmentCount-1)*14+13]=1;
+  const r=await validateTraceCooperative(late,async()=>{});expect(r.ok).toBe(false);expect(r).toEqual(validateTrace(structuredClone(late)));expect(sampleAt(late,0).ok).toBe(false);
+  const abandoned=structuredClone(makeTrace(300000));let active=true;
+  expect(await validateTraceCooperative(abandoned,async()=>{active=false;},()=>active)).toMatchObject({ok:false,code:'CANCELLED'});expect(sampleAt(abandoned,0).ok).toBe(false);
  });
 });

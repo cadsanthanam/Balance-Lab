@@ -140,7 +140,7 @@ function validateInvestigations(t:TraceStore):void{
  requireThat(attempts===t.counts.diagnosticSteps,'Diagnostic attempt sum mismatch');
 }
 /** Same-build semantic ingress. Caller transfers ownership; do not mutate returned buffers. */
-export function validateTrace(input:unknown):Result<TraceStore>{
+function* validateTraceSteps(input:unknown):Generator<void,Result<TraceStore>,void>{
  try{
   requireThat(input!==null&&typeof input==='object','Expected trace object');
   const t=input as TraceStore;shape(t);const ctx=headerContext(t.header),c=t.counts,terminal=t.terminal;
@@ -152,6 +152,7 @@ export function validateTrace(input:unknown):Result<TraceStore>{
   requireThat((c.segmentCount===0)===(c.commandCount===0),'Command/segment emptiness mismatch');
   const expectedMarkers:Marker[]=[];let prevCommand=-1,active:CommandInterval|null=null,integral=0,priorState=first;
   for(let j=0;j<c.segmentCount;j++){
+   if(j>0&&j%128===0)yield;
    const s=segmentAt(t,j),end=stateAt(t,j+1);
    requireThat(finite(priorState.tS,priorState.thetaRad,priorState.omegaRadS,end.tS,end.thetaRad,end.omegaRadS)&&Math.abs(priorState.thetaRad)<TILT_LIMIT_RAD&&s.t0S===priorState.tS&&s.t1S===end.tS&&same(s.x0,pair(priorState.thetaRad,priorState.omegaRadS)),'State/segment continuity mismatch');
    requireThat(Number.isSafeInteger(s.commandIndex)&&s.commandIndex>=0&&s.commandIndex<c.commandCount&&(s.commandIndex===prevCommand||s.commandIndex===prevCommand+1),'Invalid command index sequence');
@@ -188,6 +189,27 @@ export function validateTrace(input:unknown):Result<TraceStore>{
   }
   immutable(t);accepted.add(t);return ok(t);
  }catch(e){return fail(message(e));}
+}
+/** Synchronous numerical owner admission; same validation as cooperative ingress. */
+export function validateTrace(input:unknown):Result<TraceStore>{
+ const steps=validateTraceSteps(input);let step=steps.next();while(!step.done)step=steps.next();return step.value;
+}
+/** Main-thread ingress only: caller exclusively owns the unadmitted transferred backing
+ * stores until completion. A yield does not make a partially checked trace queryable.
+ * Cancellation here means abandonment (e.g. client disposal), never rewriting physics.
+ */
+export async function validateTraceCooperative(input:unknown,yieldTask:()=>Promise<void>,isCurrent:()=>boolean=()=>true,observeSlice?:(ms:number)=>void):Promise<Result<TraceStore>>{
+ const steps=validateTraceSteps(input);
+ const abandoned:Result<TraceStore>={ok:false,code:'CANCELLED',detail:'Trace admission abandoned',field:null};
+ try{
+  while(isCurrent()){
+   const start=performance.now(),step=steps.next();
+   try{observeSlice?.(performance.now()-start);}catch{/* observer only */}
+   if(step.done)return step.value;
+   await yieldTask();
+  }
+  return abandoned;
+ }finally{steps.return(abandoned);}
 }
 /** Preallocated single-lane writer. The next sample's proposal is staged by the caller. */
 export class TraceBuilder{

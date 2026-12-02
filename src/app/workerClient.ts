@@ -3,7 +3,7 @@ import type {MetricValue,LaneResult,ExperimentResult,ComparisonView,RunBinding,R
 import {METRIC_REGISTRY} from '../core/contracts.js';
 import {canonicalSha256,isSha256,createSha256Hasher} from '../core/sha256.js';
 import {MODEL_JSON_LIMITS,EVIDENCE_JSON_LIMITS} from '../core/strictJson.js';
-import {validateTrace} from '../runtime/traceStore.js';
+import {validateTraceCooperative} from '../runtime/traceStore.js';
 import {decodeInput,correlateResponse,runHash,sourceIdentity,traceBuffers,evidenceOperationHash,importHash,ZIP_BYTE_LIMIT} from '../workers/protocol.js';
 import type {Active,Operation} from '../workers/protocol.js';
 export type WorkerHandle=Pick<Worker,'postMessage'|'terminate'|'onmessage'|'onerror'|'onmessageerror'>;
@@ -13,6 +13,15 @@ export type ClientEvents=Readonly<{progress?:(p:Progress)=>void;preflight?:(p:Ex
 const fail=(code:ErrorCode,detail:string):Result<never>=>({ok:false,code,detail,field:null});
 const good=<T>(value:T):Result<T>=>({ok:true,value});
 const task=()=>new Promise<void>(r=>setTimeout(r,0));
+/** A real macrotask, without repeated nested timer clamping. One channel per admission.
+ * Port is closed in finally; no global listener, no numerical dependency on scheduling. */
+async function withAdmissionTask<T>(work:(yieldTask:()=>Promise<void>)=>Promise<T>):Promise<T>{
+ if(typeof MessageChannel!=='function')return work(task);
+ const channel=new MessageChannel();let pending:(()=>void)|null=null;
+ channel.port1.onmessage=()=>{const resolve=pending;pending=null;resolve?.();};
+ try{return await work(()=>new Promise<void>(resolve=>{pending=resolve;channel.port2.postMessage(null);}));}
+ finally{channel.port1.close();channel.port2.close();}
+}
 const createBrowserWorker:WorkerFactory=()=>new Worker(new URL('../workers/engine.worker.ts',import.meta.url),{type:'module'});
 function require(v:unknown,detail:string):asserts v{if(!v)throw Error(detail);}
 function take<T>(r:Result<T>):T{if(!r.ok)throw Error(r.detail);return r.value;}
@@ -64,7 +73,7 @@ function validatePreflight(p:unknown,config:RunBinding['config'],b:ClientBinding
 /** Worker has already performed owner metric evaluation (or imported-data replay).
  * Main checks exact identities, metadata, complete rows and TraceStore admission.
  * This is not an independent second metric solver or authenticity proof. */
-async function admitResult(input:unknown,b:ClientBinding,expected:Active|null,run:RunBinding|null,preflight:unknown):Promise<ExperimentResult>{
+async function admitResult(input:unknown,b:ClientBinding,expected:Active|null,run:RunBinding|null,preflight:unknown,yieldTask:()=>Promise<void>,isCurrent:()=>boolean,observeSlice:(ms:number)=>void):Promise<ExperimentResult>{
  take(traceBuffers(input));keys(input,'requestId requestHash reproductionHash config resolvedExperiment lanes comparisonStatus diagnostics engineBuildId analysisStatus analysisDiagnostic');
  const r=input as unknown as ExperimentResult;
  require(take(sourceIdentity(r))&&r.engineBuildId===b.engineBuildId&&(!expected||r.requestId===expected.requestId&&r.requestHash===expected.requestHash),'Result identity mismatch');
@@ -81,7 +90,7 @@ async function admitResult(input:unknown,b:ClientBinding,expected:Active|null,ru
   if(t){keys(t as unknown,'header counts states segments commandNumbers commandFlags markers terminal eventDiagnostics');require(l.preflight.status==='ACCEPTED'&&l.executionStatus!=='NOT_EXECUTED'&&(l.executionStatus==='TERMINATED')===physical(l.terminalReason)&&l.terminalReason===t.terminal.reason&&l.analysisStatus!=='NOT_APPLICABLE','Trace disposition mismatch');
    require(t.header.requestId===r.requestId&&t.header.requestHash===r.requestHash&&t.header.reproductionHash===r.reproductionHash&&t.header.laneId===l.laneId&&t.header.runId===r.requestId+':'+l.laneId&&same(t.header.resolvedExperiment,r.resolvedExperiment),'Trace provenance mismatch');
    const {states,segments,commandNumbers,commandFlags,...metadata}=t;void states;void segments;void commandNumbers;void commandFlags;digest(metadata);
-   await task();take(validateTrace(t));
+   await yieldTask();require(isCurrent(),'Result admission abandoned');take(await validateTraceCooperative(t,yieldTask,isCurrent,observeSlice));
   }else require(l.executionStatus==='NOT_EXECUTED'&&l.terminalReason===null&&l.analysisStatus==='NOT_APPLICABLE'||l.executionStatus==='INCOMPLETE'&&l.terminalReason==='ENGINE_FAULT'&&l.analysisStatus==='NOT_RUN','Absent trace disposition');
   for(const m of l.metrics)metric(m);timing(l.initialSettling,'INITIAL');timing(l.recovery,'POST');
   require(new Set(l.metrics.map((m:MetricValue)=>m.windowId+':'+m.id)).size===l.metrics.length,'Duplicate metric rows');
@@ -104,7 +113,8 @@ function admitView(value:unknown,r:ExperimentResult,ids:readonly LaneId[]):Compa
  for(const [i,l] of v.metricsByLane.entries()){keys(l,'laneId metrics');require(l.laneId===ids[i]&&Array.isArray(l.metrics)&&l.metrics.length===21,'Subset registry mismatch');for(const [j,m] of l.metrics.entries()){metric(m);require(m.id===METRIC_REGISTRY[j]![0]&&m.windowId==='C'&&same(m.window,v.commonWindow)&&(v.analysisStatus!=='COMPLETE'||m.status==='VALID'),'Subset metric mismatch');}}
  return freeze(v);
 }
-type Pending={id:Active;resolve:(v:Result<WorkerOutput>)=>void;events:ClientEvents;binding:RunBinding|null;revision:number|null;source:ExperimentResult|null;ids:readonly LaneId[];preflight:unknown;receiving:boolean;cancelled:boolean;remaining:number;visibleSince:number|null;timer:ReturnType<typeof setTimeout>|null};
+export type StartObservation=Readonly<{requestToTerminalMs:number|null;terminalAdmissionMs:number|null;traceValidationCpuMs:number;maxValidationSliceMs:number;validationSlices:number;outcome:string}>;
+type Pending={startedAt:number;terminalAt:number|null;validationMs:number;maxSliceMs:number;slices:number;id:Active;resolve:(v:Result<WorkerOutput>)=>void;events:ClientEvents;binding:RunBinding|null;revision:number|null;source:ExperimentResult|null;ids:readonly LaneId[];preflight:unknown;receiving:boolean;cancelled:boolean;remaining:number;visibleSince:number|null;timer:ReturnType<typeof setTimeout>|null};
 /** BL07 §11.3: exact retained backing bytes, separately identified upper-bound reservations.
  * Worker-internal scratch and IO reservations are not measurements of heap or actual allocations.
  */
@@ -128,16 +138,18 @@ function resourceUsage(held:Iterable<ExperimentResult>,archives:Iterable<ArrayBu
 /** Session explicitly releases a retained result/ZIP; no automatic evidence eviction. */
 export class WorkerClient{
  private worker:WorkerHandle|null=null;private generation=0;private sequence=0;private active:Pending|null=null;private disposed=false;private hashing=false;private hashCancelled=false;
+ private lastStart:StartObservation|null=null;
  private readonly held=new Set<ExperimentResult>();private readonly archives=new Set<ArrayBuffer>();
  constructor(private readonly build:ClientBinding,private readonly factory:WorkerFactory=createBrowserWorker){require(isSha256(build.engineBuildId)&&isSha256(build.artifactManifestSha256),'Invalid expected build');this.build=Object.freeze({engineBuildId:build.engineBuildId,artifactManifestSha256:build.artifactManifestSha256});}
  get busy(){return this.active!==null||this.hashing;}
  get retainedCount(){return this.held.size;}
+ get startObservation(){return this.lastStart;}
  get resources():ResourceUsage{return resourceUsage(this.held,this.archives,this.active?.id.type??(this.hashing?'IMPORT':null),this.active?.source??null);}
  retainGeneratedSummary(bytes:ArrayBuffer){require(bytes.byteLength>0&&bytes.byteLength<=ZIP_BYTE_LIMIT&&!this.busy&&this.archives.size===0,'Summary archive reservation unavailable');this.archives.add(bytes);}
  release(value:ExperimentResult|ArrayBuffer){if(value instanceof ArrayBuffer)this.archives.delete(value);else this.held.delete(value);}
  private clear(p:Pending){if(p.timer!==null)clearTimeout(p.timer);p.timer=null;globalThis.document?.removeEventListener('visibilitychange',this.visibility);}
  private drop(){const w=this.worker;this.worker=null;if(w){w.onmessage=null;w.onerror=null;w.onmessageerror=null;w.terminate();}}
- private finish(p:Pending,r:Result<WorkerOutput>){if(this.active!==p)return;this.clear(p);this.active=null;p.resolve(r);}
+ private finish(p:Pending,r:Result<WorkerOutput>){if(this.active!==p)return;this.clear(p);if(p.id.type==='START'){const now=performance.now();this.lastStart=Object.freeze({requestToTerminalMs:p.terminalAt===null?null:p.terminalAt-p.startedAt,terminalAdmissionMs:p.terminalAt===null?null:now-p.terminalAt,traceValidationCpuMs:p.validationMs,maxValidationSliceMs:p.maxSliceMs,validationSlices:p.slices,outcome:r.ok?r.value.type:r.code});}this.active=null;p.resolve(r);}
  private fault(p:Pending,detail:string){if(this.active!==p)return;this.drop();this.finish(p,fail('ENGINE_FAULT',detail));}
  private connect(){if(this.worker)return this.worker;require(this.generation<Number.MAX_SAFE_INTEGER,'Worker generation exhausted');const w=this.factory(),g=++this.generation;this.worker=w;
   w.onmessage=e=>{if(this.worker!==w)return;void this.receive(g,e.data);};w.onerror=e=>{e.preventDefault();if(this.worker===w){const p=this.active;if(p)this.fault(p,'Dedicated worker error');else this.drop();}};w.onmessageerror=()=>{if(this.worker===w){const p=this.active;if(p)this.fault(p,'Worker message error');else this.drop();}};return w;
@@ -146,10 +158,10 @@ export class WorkerClient{
   try{
    const e=d.envelope;if(e.type==='PROGRESS'){try{p.events.progress?.(e.payload as unknown as Progress);}catch{/* observer only */}return;}
    if(e.type==='PREFLIGHT'){require(p.binding&&p.preflight===null,'Duplicate preflight');validatePreflight(e.payload,p.binding.config,this.build);p.preflight=freeze(e.payload);try{p.events.preflight?.(p.preflight as Extract<WorkerOutput,{type:'PREFLIGHT'}>['payload']);}catch{/* observer only */}return;}
-   p.receiving=true;this.clear(p);let message=e as unknown as WorkerOutput;
+   p.receiving=true;p.terminalAt=performance.now();this.clear(p);let message=e as unknown as WorkerOutput;
    if(message.type==='PREVIEW_RESULT'){require(p.binding&&message.payload.draftRevision===p.revision,'Preview revision mismatch');const {draftRevision,...rest}=message.payload;void draftRevision;validatePreflight(rest,p.binding.config,this.build);}
    else if(message.type==='RESULT'||message.type==='CANCELLED'||message.type==='FAULT'||message.type==='IMPORT_RESULT'){
-    const r=message.payload.result;if(r!==null){const admitted=await admitResult(r,this.build,p.id.type==='START'?p.id:null,p.binding,p.preflight);
+    const r=message.payload.result;if(r!==null){const admitted=await withAdmissionTask(yieldTask=>admitResult(r,this.build,p.id.type==='START'?p.id:null,p.binding,p.preflight,yieldTask,()=>this.active===p&&!this.disposed,ms=>{p.validationMs+=ms;p.maxSliceMs=Math.max(p.maxSliceMs,ms);p.slices++;}));
      if(this.active!==p)return;require(this.held.size<2,'No trace slot for terminal result');require(backingBytes([...this.held,admitted])<=64*MIB,'Retained trace budget exceeded');if(message.type==='IMPORT_RESULT'&&message.payload.subset)admitView(message.payload.subset,admitted,message.payload.subset.laneIds);
      this.held.add(admitted);message=freeze({...message,payload:{...message.payload,result:admitted}}) as WorkerOutput;
     }
@@ -168,7 +180,7 @@ export class WorkerClient{
    return Promise.resolve(fail('RESOURCE_LIMIT','Operation would exceed reserved buffer budget'));
   try{const w=this.connect();require(this.sequence<Number.MAX_SAFE_INTEGER,'Request counter exhausted');const id:Active={workerGeneration:this.generation,requestId:'op-'+(++this.sequence),requestHash,type};
    const e={...id,protocolVersion:'1.0.0',payload};if(type!=='IMPORT')take(decodeInput(e)); // Worker verifies actual transferred bytes; no synchronous main-thread rehash.
-   return new Promise(resolve=>{const p:Pending={id,resolve,events,binding,revision,source,ids,preflight:null,receiving:false,cancelled:false,remaining:2000,visibleSince:null,timer:null};this.active=p;try{w.postMessage(e,transfer);}catch(error){this.fault(p,String(error));}});
+   return new Promise(resolve=>{const p:Pending={startedAt:performance.now(),terminalAt:null,validationMs:0,maxSliceMs:0,slices:0,id,resolve,events,binding,revision,source,ids,preflight:null,receiving:false,cancelled:false,remaining:2000,visibleSince:null,timer:null};this.active=p;try{w.postMessage(e,transfer);}catch(error){this.fault(p,String(error));}});
   }catch(e){return Promise.resolve(fail('ENGINE_FAULT',e instanceof Error?e.message:'Worker creation failed'));}
  }
  start(binding:RunBinding,events:ClientEvents={}){return this.run('START',binding,null,events);}

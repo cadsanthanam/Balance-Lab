@@ -342,6 +342,7 @@ export class SessionController{
  constructor(private readonly client:WorkerClient,build:ClientBinding,mlAvailable=false){this.current=initSession(build,mlAvailable);this.schedule();}
  get state(){return this.current;}
  get resources(){return this.client.resources;}
+ get startObservation(){return this.client.startObservation;}
  subscribe(fn:(s:Session)=>void){this.listeners.add(fn);return ()=>this.listeners.delete(fn);}
  dispatch(e:Event){
   if(this.closed)return;const t=reduceSession(this.current,e);if(t.state===this.current&&t.effects.length===0)return;this.current=t.state;

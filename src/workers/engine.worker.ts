@@ -2,7 +2,7 @@
 import type {WorkerOutput,Result,ErrorCode,ExperimentResult,ComparisonView,Progress} from '../core/contracts.js';
 import {isSha256} from '../core/sha256.js';
 import {assemble,preflight} from '../experiments/assemble.js';
-import type {AssemblyContext} from '../experiments/assemble.js';
+import type {AssemblyContext,PhaseObservation} from '../experiments/assemble.js';
 import {admitWireEvidence,exportEvidence,importEvidence} from '../evidence/package.js';
 import type {EvidenceContext} from '../evidence/schema.js';
 import {deriveSubset} from '../analysis/comparison.js';
@@ -10,7 +10,7 @@ import {decodeInput,readCorrelation,matches,runHash,evidenceOperationHash,source
 import type {Correlation,InputIngress} from './protocol.js';
 import {validateFixedDesign} from '../control/fixedDesign.js';
 import {OperationBuffers,BufferLimitError} from '../runtime/traceStore.js';
-export type WorkerResourceObservation=Readonly<{operation:string;peak:OperationBuffers['peak'];transferredBytes:number;detached:boolean;releasedBytes:number;elapsedMs:number;cancelToTerminalMs:number|null}>;
+export type WorkerResourceObservation=Readonly<{operation:string;phases:readonly PhaseObservation[];peak:OperationBuffers['peak'];transferredBytes:number;detached:boolean;releasedBytes:number;elapsedMs:number;cancelToTerminalMs:number|null}>;
 export type EnginePort=Readonly<{post:(message:WorkerOutput,transfer:ArrayBuffer[])=>void;close:()=>void;fatal:(detail:string)=>void;observeResources?:(sample:WorkerResourceObservation)=>void}>;
 const task=()=>new Promise<void>(r=>setTimeout(r,0));
 function take<T>(v:Result<T>):T{if(!v.ok)throw new OperationError(v.code,v.detail,v.field);return v.value;}
@@ -27,7 +27,7 @@ export function createEngineHost(port:EnginePort,ctx:AssemblyContext,baselineMan
   const p=await preflight(b,d.value,ctx,h);return p.ok?{ok:true,value:{resolvedExperiment:p.value.resolvedExperiment,reports:p.value.preflightReports.map(l=>l.preflight)}}:p;
  }};
  async function execute(e:InputIngress,op:NonNullable<typeof active>){
-  const id=op.id,buffers=new OperationBuffers(),started=performance.now(),h={buffers,cancelled:()=>op.cancelled||disposed,yieldTask:task};let last=-Infinity,transferredBytes=0,detached=true,terminalAt:number|null=null;
+  const id=op.id,buffers=new OperationBuffers(),phases:PhaseObservation[]=[],started=performance.now(),h={observePhase:(p:PhaseObservation)=>{phases.push(p);},buffers,cancelled:()=>op.cancelled||disposed,yieldTask:task};let last=-Infinity,transferredBytes=0,detached=true,terminalAt:number|null=null;
   const progress=(p:Progress)=>{const now=performance.now();if(now-last>=100&&active===op&&!disposed){last=now;send(id,'PROGRESS',p);}};
   const final=(type:WorkerOutput['type'],payload:WorkerOutput['payload'],transfer:ArrayBuffer[]=[])=>{if(active!==op||disposed)return;transferredBytes=transfer.reduce((n,b)=>n+b.byteLength,0);send(id,type,payload,transfer);detached=transfer.every(b=>b.byteLength===0);for(const b of transfer)buffers.release(b);terminalAt=performance.now();active=null;};
   const checkCancel=()=>{if(h.cancelled())throw new OperationError('CANCELLED','Operation cancelled');};
@@ -57,7 +57,7 @@ export function createEngineHost(port:EnginePort,ctx:AssemblyContext,baselineMan
    }
   }catch(e){if(active!==op||disposed)return;const x=e instanceof OperationError?e:new OperationError(e instanceof BufferLimitError?'RESOURCE_LIMIT':'ENGINE_FAULT',e instanceof Error?e.message:'Worker failure');
    if(x.code==='CANCELLED')final('CANCELLED',{result:null});else final('FAULT',{code:x.code,detail:x.message,field:x.field,result:null});
-  }finally{const peak=buffers.peak;buffers.clear();if(active===op)active=null;try{port.observeResources?.({operation:e.type,peak,transferredBytes,detached,releasedBytes:buffers.current.total,elapsedMs:performance.now()-started,cancelToTerminalMs:op.cancelAt!==null&&terminalAt!==null?terminalAt-op.cancelAt:null});}catch{/* instrumentation only */}}
+  }finally{const peak=buffers.peak;buffers.clear();if(active===op)active=null;try{port.observeResources?.({operation:e.type,phases:Object.freeze(phases),peak,transferredBytes,detached,releasedBytes:buffers.current.total,elapsedMs:performance.now()-started,cancelToTerminalMs:op.cancelAt!==null&&terminalAt!==null?terminalAt-op.cancelAt:null});}catch{/* instrumentation only */}}
  }
  return Object.freeze({receive:(message:unknown)=>{
   if(disposed)return;const c=readCorrelation(message);if(!c.ok){port.fatal(c.detail);stop();return;}

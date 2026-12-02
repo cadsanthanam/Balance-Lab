@@ -100,13 +100,15 @@ test('Wave 9B: hosted and offline classical responsiveness, cancellation and rep
   const longTaskCollector=longTaskSupported?await p.evaluateHandle(()=>{const entries:{startTime:number;duration:number}[]=[];const observer=new PerformanceObserver(list=>{for(const x of list.getEntries())if(entries.length<4096)entries.push({startTime:x.startTime,duration:x.duration});});observer.observe({type:'longtask',buffered:true});return {entries,observer};}):null;
   await selectSingleClassical(p);
   await p.getByLabel('Initial tilt (°)',{exact:true}).fill('0');await p.getByLabel('Disturbance torque (N·m)',{exact:true}).fill('0');
-  const runSamplesMs:number[]=[];
+  const runSamplesMs:number[]=[],startObservations:unknown[]=[];
   for(let i=0;i<3;i++){
    const start=await p.evaluate(()=>performance.now());await p.getByRole('button',{name:'Run experiment'}).click();
    await expect(p.getByRole('button',{name:'Cancel operation',exact:true})).toBeVisible();
    await expect(p.getByRole('button',{name:'Cancel operation',exact:true})).not.toBeVisible({timeout:120000});
    await expect(p.getByRole('heading',{name:'Accepted trajectory · EXP-07'})).toBeVisible({timeout:120000});
    runSamplesMs.push(await p.evaluate(t=>performance.now()-t,start));
+   const timing=await p.evaluate(()=>JSON.parse(document.documentElement.dataset.blStartObservation??'null') as {outcome:string;requestToTerminalMs:number;terminalAdmissionMs:number;validationSlices:number;maxValidationSliceMs:number;traceValidationCpuMs:number}|null);
+   expect(timing).not.toBeNull();expect(timing!.outcome).toBe('RESULT');expect(timing!.validationSlices).toBeGreaterThan(1);expect(timing!.maxValidationSliceMs).toBeGreaterThanOrEqual(0);startObservations.push(timing);
   }
   const sorted=runSamplesMs.slice().sort((a,b)=>a-b),medianMs=sorted[1]!,p95Ms=sorted[1]!+.9*(sorted[2]!-sorted[1]!);
   const retained=await resource();expect(retained.traceBytes).toBeGreaterThan(0);expect(retained.totalBoundBytes).toBeLessThanOrEqual(192*1024*1024);
@@ -125,7 +127,7 @@ test('Wave 9B: hosted and offline classical responsiveness, cancellation and rep
   const final=await resource();expect(final.traceSets).toBeLessThanOrEqual(2);expect(final.totalBoundBytes).toBeLessThanOrEqual(192*1024*1024);
   const longTasks=longTaskCollector?await longTaskCollector.evaluate(x=>{x.observer.disconnect();return x.entries;}):null;
   await longTaskCollector?.dispose();
-  samples.push({distribution,browserIdentity,navigationToHeadingMs,runSamplesMs,medianMs,p95Ms,inputObservedMs,cancelObservedMs,replayObservation,longTaskSupported,longTasks,retained,final,scope:'three single classical lane runs; observed automation/DOM commits, not paint or physical-device qualification'});
+  samples.push({distribution,browserIdentity,navigationToHeadingMs,runSamplesMs,startObservations,medianMs,p95Ms,inputObservedMs,cancelObservedMs,replayObservation,longTaskSupported,longTasks,retained,final,scope:'three single classical lane runs; observed automation/DOM commits, not paint or physical-device qualification'});
  }
  try{
   await page.goto('/');await observe(page,'HOSTED');

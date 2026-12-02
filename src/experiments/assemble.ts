@@ -19,7 +19,8 @@ import {numericWindows,timingEligibility} from '../analysis/windows.js';
 export type AssemblyContext=Readonly<{engineBuildId:string;artifactManifestSha256:string;fixed:ValidatedFixedDesign|null;model:ArtifactResult<ValidatedModel>|null}>;
 export type Prepared=Readonly<{config:ExperimentConfig;requestHash:string;reproductionHash:string|null;preflightReports:readonly LanePreflight[];resolvedExperiment:ResolvedExperiment|null}>;
 import type {OperationBuffers} from '../runtime/traceStore.js';
-export type AssemblyHooks=AnalysisHooks & Readonly<{buffers?:OperationBuffers;onPreflight?:(p:Prepared)=>void;onProgress?:(p:Progress)=>void}>;
+export type PhaseObservation=Readonly<{phase:'PREFLIGHT'|'SIMULATE'|'ANALYZE';laneId:string|null;elapsedMs:number}>;
+export type AssemblyHooks=AnalysisHooks & Readonly<{observePhase?:(sample:PhaseObservation)=>void;buffers?:OperationBuffers;onPreflight?:(p:Prepared)=>void;onProgress?:(p:Progress)=>void}>;
 export type AssemblyOutcome=Readonly<{type:'RESULT'|'CANCELLED'|'FAULT';result:ExperimentResult;code:ErrorCode|null}>;
 const ok=<T>(value:T):Result<T>=>({ok:true,value});
 const err=(code:ErrorCode,detail:string,field:string|null=null):Result<never>=>({ok:false,code,detail,field});
@@ -72,7 +73,8 @@ function incompleteAnalysis(trace:TraceStore,selected:readonly (TraceStore|null)
 /** Preserve actual prefixes; all physical lanes finish before comparison metrics. */
 export async function assemble(requestId:string,binding:RunBinding,expectedHash:string,ctx:AssemblyContext,h:AssemblyHooks={}):Promise<Result<AssemblyOutcome>>{
  if(typeof requestId!=='string'||requestId.length<1||requestId.length>128||requestId==='init')return err('INVALID_CONFIGURATION','Invalid operation ID');
- const ready=await preflight(binding,expectedHash,ctx,h);if(!ready.ok)return ready;
+ const observe=(phase:PhaseObservation['phase'],laneId:string|null,start:number)=>{try{h.observePhase?.({phase,laneId,elapsedMs:performance.now()-start});}catch{/* observer only */}};
+ const preflightStart=performance.now(),ready=await preflight(binding,expectedHash,ctx,h);observe('PREFLIGHT',null,preflightStart);if(!ready.ok)return ready;
  const p=ready.value,re=p.resolvedExperiment,total=p.config.lanes.length;
  let last=-Infinity,completed=0;
  const notify=(progress:Progress)=>{const now=performance.now();if(now-last<100)return;last=now;try{h.onProgress?.(Object.freeze(progress));}catch{/* telemetry cannot alter mathematics */}};
@@ -82,7 +84,7 @@ export async function assemble(requestId:string,binding:RunBinding,expectedHash:
  if(re)for(const l of re.resolvedLanes){
   await hooks.yieldTask();if(hooks.cancelled())break;
   const header:RunHeader=Object.freeze({schemaId:'BL.TRACE.1',schemaVersion:'1.0.0',requestId,runId:requestId+':'+l.laneId,laneId:l.laneId,requestHash:p.requestHash,reproductionHash:p.reproductionHash!,resolvedExperiment:re,units:Object.freeze({theta:'rad',omega:'rad/s',torque:'N m',time:'s'}),profileIds:Object.freeze({runtime:p.config.runtimeId,metrics:p.config.metricsId})});
-  const r=await runLane(header,{...hooks,...(h.buffers?{buffers:h.buffers}:{}),onProgress:x=>notify({phase:'SIMULATE',laneId:x.laneId,acceptedSteps:x.acceptedSteps,completedLanes:completed,totalLanes:total,fraction:(completed+x.fraction)/total})});runs.push(r);completed++;
+  const started=performance.now(),r=await runLane(header,{...hooks,...(h.buffers?{buffers:h.buffers}:{}),onProgress:x=>notify({phase:'SIMULATE',laneId:x.laneId,acceptedSteps:x.acceptedSteps,completedLanes:completed,totalLanes:total,fraction:(completed+x.fraction)/total})});observe('SIMULATE',l.laneId,started);runs.push(r);completed++;
   if(r.executionStatus==='INCOMPLETE')break;
  }
  const selected=p.config.lanes.map((_,i)=>runs[i]?.trace??null),lanes:LaneResult[]=[];
@@ -91,7 +93,7 @@ export async function assemble(requestId:string,binding:RunBinding,expectedHash:
   let a=emptyAnalysis(r?'NOT_RUN':'NOT_APPLICABLE');
   if(trace&&!hooks.cancelled()){
    notify({phase:'ANALYZE',laneId:l.laneId,acceptedSteps:trace.counts.acceptedSteps,completedLanes:completed,totalLanes:total,fraction:null});
-   a=await analyzeTrace(trace,selected,hooks);
+   const started=performance.now();a=await analyzeTrace(trace,selected,hooks);observe('ANALYZE',l.laneId,started);
    if(a.analysisStatus==='INCOMPLETE')a=incompleteAnalysis(trace,selected,a);
   }
   lanes.push(Object.freeze({laneId:l.laneId,preflight:l.preflight,executionStatus:r?.executionStatus??'NOT_EXECUTED',terminalReason:r?.terminalReason??null,executionDiagnostic:r?.executionDiagnostic??null,trace,stability:l.preflight.stability,...a}));
