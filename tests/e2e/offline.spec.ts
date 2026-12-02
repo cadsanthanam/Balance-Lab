@@ -86,3 +86,39 @@ test('ARC-T18 candidate: native file launch, explicit manual unstable run and te
   expect(external).toEqual([]);expect(errors).toEqual([]);
  }finally{await context.close();}
 });
+
+/** Supplementary CI observations, not physical-device qualification or four-lane ML timing. */
+test('Wave 9B: hosted and offline classical responsiveness, cancellation and replay observations',async({browser,page},info)=>{
+ const samples:unknown[]=[];
+ async function observe(p:Page,distribution:string){
+  const browserIdentity=await p.evaluate(()=>({userAgent:navigator.userAgent,hardwareConcurrency:navigator.hardwareConcurrency,visibility:document.visibilityState}));
+  const resource=()=>p.evaluate(()=>JSON.parse(document.documentElement.dataset.blResources??'null') as {totalBoundBytes:number;traceBytes:number;traceSets:number});
+  const ready=await p.evaluate(()=>performance.now());
+  await expect(p.getByRole('heading',{name:'Experiment',exact:true})).toBeVisible();
+  const usableMs=await p.evaluate(t=>performance.now()-t,ready);
+  await selectSingleClassical(p);
+  await p.getByLabel('Initial tilt (°)',{exact:true}).fill('0');await p.getByLabel('Disturbance torque (N·m)',{exact:true}).fill('0');
+  const start=await p.evaluate(()=>performance.now());await p.getByRole('button',{name:'Run experiment'}).click();
+  await expect(p.getByRole('heading',{name:'Accepted trajectory · EXP-07'})).toBeVisible({timeout:120000});
+  const runObservedMs=await p.evaluate(t=>performance.now()-t,start);
+  const retained=await resource();expect(retained.traceBytes).toBeGreaterThan(0);expect(retained.totalBoundBytes).toBeLessThanOrEqual(192*1024*1024);
+  await p.getByRole('button',{name:'Play',exact:true}).click();
+  const frameIntervalsMs=await p.evaluate(()=>new Promise<number[]>(resolve=>{const samples:number[]=[];let last:number|null=null;function frame(t:number){if(last!==null)samples.push(t-last);last=t;if(samples.length===30)resolve(samples);else requestAnimationFrame(frame);}requestAnimationFrame(frame);}));
+  await p.getByRole('button',{name:'Pause',exact:true}).click();
+  await p.getByLabel('Maximum solver step (ms)',{exact:true}).selectOption('250');
+  const run=p.getByRole('button',{name:'Run experiment'});await run.click();
+  const cancel=p.getByRole('button',{name:'Cancel operation',exact:true});await expect(cancel).toBeVisible();
+  const inputStart=await p.evaluate(()=>performance.now());await p.getByLabel('Payload mass (kg)',{exact:true}).fill('.321');
+  await expect(p.locator('.bl-draft-summary dd').filter({hasText:'.321 kg'})).toBeVisible();
+  const inputObservedMs=await p.evaluate(t=>performance.now()-t,inputStart);
+  const cancelStart=await p.evaluate(()=>performance.now());await cancel.click();await expect(cancel).not.toBeVisible({timeout:15000});
+  const cancelObservedMs=await p.evaluate(t=>performance.now()-t,cancelStart);
+  const final=await resource();expect(final.traceSets).toBeLessThanOrEqual(2);expect(final.totalBoundBytes).toBeLessThanOrEqual(192*1024*1024);
+  samples.push({distribution,browserIdentity,usableMs,runObservedMs,inputObservedMs,cancelObservedMs,frameIntervalsMs,retained,final,scope:'single classical lane, CI automation observations only; no physical device or full owner performance pass'});
+ }
+ try{
+  await page.goto('/');await observe(page,'HOSTED');
+  const context=await browser.newContext({offline:true,acceptDownloads:true});
+  try{const local=await context.newPage();await local.goto(url);await observe(local,'OFFLINE');}finally{await context.close();}
+ }finally{await info.attach('wave9b-observations.json',{body:JSON.stringify({qualification:'NOT_ESTABLISHED',samples},null,2),contentType:'application/json'});}
+});

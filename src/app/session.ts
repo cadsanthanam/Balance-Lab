@@ -332,9 +332,10 @@ export class SessionController{
  private current:Session;private timer:ReturnType<typeof setTimeout>|null=null;private timerRevision:number|null=null;private closed=false;private listeners=new Set<(s:Session)=>void>();
  constructor(private readonly client:WorkerClient,build:ClientBinding,mlAvailable=false){this.current=initSession(build,mlAvailable);this.schedule();}
  get state(){return this.current;}
+ get resources(){return this.client.resources;}
  subscribe(fn:(s:Session)=>void){this.listeners.add(fn);return ()=>this.listeners.delete(fn);}
  dispatch(e:Event){
-  if(this.closed)return;const t=reduceSession(this.current,e);this.current=t.state;
+  if(this.closed)return;const t=reduceSession(this.current,e);if(t.state===this.current&&t.effects.length===0)return;this.current=t.state;
   for(const x of t.effects)this.effect(x);
   this.schedule();for(const fn of this.listeners){try{fn(this.current);}catch{/* observer cannot alter state */}}
  }
@@ -365,6 +366,7 @@ export class SessionController{
      const b=csv.value.bytes;
      if(!(b.buffer instanceof ArrayBuffer)||b.byteOffset!==0||b.byteLength!==b.buffer.byteLength)throw Error('Summary buffer not compact');
      this.client.release(zip.bytes);
+     this.client.retainGeneratedSummary(b.buffer);
      this.dispatch({type:'SUMMARY_READY',token,identity:zip.evidenceIdentity,bytes:b.buffer,filename:zip.filename.replace(/-evidence\.zip$/,'-summary.csv'),sha256:csv.value.sha256});
     }finally{this.client.release(zip.bytes);}
    }else if(!this.closed&&this.current.active?.token===token)this.dispatch({type:'TERMINAL',token,response:r});

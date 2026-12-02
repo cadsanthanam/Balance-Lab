@@ -1,12 +1,12 @@
 /** BL06 §16.2: bounded stored rows, not reconstructed display samples. */
-import {useState,useMemo} from 'react';
+import {useState,useMemo,memo} from 'react';
 import type {RenderSession as Session,Event} from '../app/session.js';
 import {statePage,commandPage,pageAtTime} from '../app/viewQueries.js';
 import {parseDecimal} from '../app/replay.js';
 import {radiansToDegrees} from '../core/units.js';
 type Row=Readonly<{key:number;values:readonly string[]}>;
 const exact=(v:number)=>String(v).replaceAll('-','−');
-export function DataTable({session:s,dispatch,kind}:{session:Session;dispatch:(e:Event)=>void;kind:'STATE'|'COMMAND'}){
+function StoredDataTable({session:s,dispatch,kind}:{session:Session;dispatch:(e:Event)=>void;kind:'STATE'|'COMMAND'}){
  const [raw,setRaw]=useState('0'),[error,setError]=useState<string|null>(null),[stacked,setStacked]=useState(false);
  const r=s.committed?.result,id=s.presentation.lane,offset=kind==='STATE'?s.presentation.stateOffset:s.presentation.commandOffset;
  const state=useMemo(()=>r&&kind==='STATE'?statePage(r,id,offset):null,[r,kind,id,offset]),command=useMemo(()=>r&&kind==='COMMAND'?commandPage(r,id,offset):null,[r,kind,id,offset]);
@@ -24,3 +24,6 @@ export function DataTable({session:s,dispatch,kind}:{session:Session;dispatch:(e
  {rows.length===0?<p>No stored records.</p>:stacked?<div className="bl-stack">{rows.map(row=><dl className="bl-panel bl-pair" key={row.key}>{columns.map((c,i)=><div key={c}><dt>{c}</dt><dd>{row.values[i]}</dd></div>)}</dl>)}</div>:<div className="bl-table-region" role="region" aria-label={kind+' data table'} tabIndex={0}><table className="bl-data-table"><caption>Full precision stored values · {id}</caption><thead><tr><th scope="col">Record</th>{columns.map(c=><th scope="col" key={c}>{c}</th>)}</tr></thead><tbody>{rows.map(row=><tr key={row.key}><th scope="row">{row.key+1}</th>{row.values.map((v,i)=><td key={i}>{v}</td>)}</tr>)}</tbody></table></div>}
  </>}</section>;
 }
+
+/** Replay-only updates do not invalidate stored pages or local table interactions. */
+export const DataTable=memo(StoredDataTable,(a,b)=>a.kind===b.kind&&a.dispatch===b.dispatch&&a.session.committed?.result===b.session.committed?.result&&a.session.presentation.lane===b.session.presentation.lane&&(a.kind==='STATE'?a.session.presentation.stateOffset===b.session.presentation.stateOffset:a.session.presentation.commandOffset===b.session.presentation.commandOffset));

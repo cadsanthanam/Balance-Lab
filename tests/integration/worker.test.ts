@@ -149,14 +149,15 @@ const tiltConfig=()=>config({theta0Rad:25*Math.PI/180,capNm:2,comparisonFactor:'
 describe('Wave 7B asynchronous worker host and client',()=>{
  it('preview, sequential run, subset, ZIP round trip and transfer ownership',async()=>{
   const f=portFixture(),c=f.client;try{
-   const b=binding(tiltConfig()),p=get(await c.preview(b,7));expect(p.type).toBe('PREVIEW_RESULT');expect(c.retainedCount).toBe(0);
-   const r=resultOf(await c.start(b)),buf=get(traceBuffers(r)),lengths=buf.map(x=>x.byteLength);expect(r.comparisonStatus).toBe('COMPLETE');expect(buf.length).toBe(12);expect(f.detached.every(Boolean)).toBe(true);
-   const view=get(await c.subset(r,['lane-1','lane-3']));if(view.type!=='SUBSET_RESULT')throw Error('Expected subset: '+JSON.stringify(view));expect(view.payload.view.laneIds).toEqual(['lane-1','lane-3']);expect(buf.map(x=>x.byteLength)).toEqual(lengths);
-   const zip=get(await c.export(r,view.payload.view));if(zip.type!=='EXPORT_RESULT')throw Error('Expected export: '+JSON.stringify(zip));expect(zip.payload.bytes.byteLength).toBeGreaterThan(22);expect(buf.map(x=>x.byteLength)).toEqual(lengths);
+   const b=binding(tiltConfig()),p=get(await c.preview(b,7));expect(p.type).toBe('PREVIEW_RESULT');expect(c.retainedCount).toBe(0);expect(c.resources.totalBoundBytes).toBe(0);
+   const run=c.start(b);expect(c.resources.activeTraceReservationBytes).toBe(32*1024*1024);expect(c.resources.totalBoundBytes).toBeLessThanOrEqual(192*1024*1024);
+   const r=resultOf(await run),buf=get(traceBuffers(r)),lengths=buf.map(x=>x.byteLength);expect(r.comparisonStatus).toBe('COMPLETE');expect(buf.length).toBe(12);expect(f.detached.every(Boolean)).toBe(true);expect(c.resources.traceBytes).toBe(lengths.reduce((n,b)=>n+b,0));expect(c.resources.activeTraceReservationBytes).toBe(0);
+   const work=c.subset(r,['lane-1','lane-3']);expect(c.resources.activeTraceReservationBytes).toBe(c.resources.traceBytes);expect(c.resources.traceSets).toBe(2);const view=get(await work);if(view.type!=='SUBSET_RESULT')throw Error('Expected subset: '+JSON.stringify(view));expect(view.payload.view.laneIds).toEqual(['lane-1','lane-3']);expect(buf.map(x=>x.byteLength)).toEqual(lengths);
+   const zip=get(await c.export(r,view.payload.view));if(zip.type!=='EXPORT_RESULT')throw Error('Expected export: '+JSON.stringify(zip));expect(zip.payload.bytes.byteLength).toBeGreaterThan(22);expect(c.resources.archiveBytes).toBe(zip.payload.bytes.byteLength);expect(c.resources.blobReservationBytes).toBe(zip.payload.bytes.byteLength);expect(buf.map(x=>x.byteLength)).toEqual(lengths);
    const copy=zip.payload.bytes.slice(0);expect((await c.start(b)).ok).toBe(false);c.release(zip.payload.bytes);
    const imported=resultOf(await c.import(copy));expect(copy.byteLength).toBe(0);expect(imported.reproductionHash).toBe(r.reproductionHash);expect(c.retainedCount).toBe(2);
    expect((await c.subset(r,['lane-1','lane-3'])).ok).toBe(false);expect(buf.map(x=>x.byteLength)).toEqual(lengths);expect(f.detached.every(Boolean)).toBe(true);
-   c.release(imported);c.release(r);expect(c.retainedCount).toBe(0);expect(f.created()).toBe(1);
+   c.release(imported);c.release(r);expect(c.retainedCount).toBe(0);expect(c.resources.totalBoundBytes).toBe(0);expect(f.created()).toBe(1);
   }finally{c.dispose();}
  },180000);
  it('actual queued preview cancellation, one terminal, then retry',async()=>{
