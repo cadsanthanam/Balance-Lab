@@ -459,7 +459,7 @@ def compare_benchmark_file(rows_path, output_path, limit=None):
         record={"caseId":row["caseId"],"sourceId":row["sourceId"],"attempt":row["attempt"]}
         try:
             ref=row["traceRef"]
-            if not isinstance(ref,str) or not re.fullmatch(r"traces/[A-Z0-9-]+-lane-[1-4]\.json\.gz",ref):
+            if not isinstance(ref,str) or not re.fullmatch(r"traces/[A-Za-z0-9-]+-lane-[1-4]\.json\.gz",ref):
                 raise ValueError("missing or unsafe trace reference")
             path=rows_path.parent/ref
             if path.is_symlink() or not path.is_file():raise ValueError("invalid trace file")

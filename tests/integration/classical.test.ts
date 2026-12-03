@@ -78,6 +78,12 @@ describe('Preregistered classical qualification',()=>{
   expect(inspectShard({...envelope,rowsSha256:'0'.repeat(64)},raw,binding,identity,[c],[]).issues).toContain('Row bytes digest mismatch');
   expect(inspectShard(envelope,raw,{...binding,runAttempt:'2'},identity,[c],[]).issues).toContain('Shard identity mismatch');
   expect(inspectShard({...envelope,traceDigests:{}},raw,binding,identity,[c],[]).issues).toContain('Trace digest population mismatch');
+  expect(inspectShard({...envelope,rowCount:3},raw,binding,identity,[c],[]).issues).toContain('Shard row count mismatch');
+  const incomplete=new TextEncoder().encode(rows.slice(0,3).map(r=>JSON.stringify(r)+'\n').join(''));
+  expect(inspectShard({...envelope,rowsSha256:sha256(incomplete),rowCount:3},incomplete,binding,identity,[c],[]).issues.some(x=>x.startsWith('Missing'))).toBe(true);
+  const failed=rows.map((r,i)=>i===0?{...r,execution:'INCOMPLETE',terminalReason:'NUMERICAL_FAULT'}:r);
+  const failedRaw=new TextEncoder().encode(failed.map(r=>JSON.stringify(r)+'\n').join(''));
+  expect(inspectShard({...envelope,rowsSha256:sha256(failedRaw)},failedRaw,binding,identity,[c],[]).issues.some(x=>x.startsWith('Indeterminate'))).toBe(true);
   expect(auditBenchmarkRows([c],[],rows.slice(1),identity).some(x=>x.startsWith('Missing'))).toBe(true);
   expect(auditBenchmarkRows([c],[],[...rows.slice(1),rows[1]!],identity).some(x=>x.startsWith('Duplicate'))).toBe(true);
   expect(auditBenchmarkRows([c],[],[...rows].reverse(),identity,true).some(x=>x.startsWith('Row order mismatch'))).toBe(true);

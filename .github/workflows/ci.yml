@@ -405,6 +405,39 @@ jobs:
           (root/'candidate-license-evidence.json').write_text(json.dumps(report,indent=2)+'\n')
           print(json.dumps({'npmLocked':len(report['npm']),'npmInstalled':sum(r['installed'] for r in report['npm']),'pythonLocked':len(report['python']),'deploymentRefusal':'PASS','licenseReview':'REQUIRED'}))
           PY
+      - name: Exercise private campaign authorization refusal fixtures
+        if: always() && steps.jsinstall.outcome == 'success'
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json,os,pathlib,subprocess,tempfile
+          workflow=pathlib.Path('.github/workflows/ci.yml').read_text()
+          step=workflow.split('      - name: Validate explicit private owner dispatch before checkout\n',1)[1].split('      - uses: actions/checkout@',1)[0]
+          body=step.split('        run: |\n',1)[1]
+          script='\n'.join(line[10:] for line in body.splitlines())+'\n'
+          baseline={'STAGE':'runtime-reference','CANDIDATE':'a'*40,'GITHUB_SHA':'a'*40,'DECISION':'Constructed authorization fixture only','OWNER':'fixture-owner','GITHUB_ACTOR':'fixture-owner','TRIGGERING_ACTOR':'fixture-owner','PRIVATE_REPO':'true','GITHUB_REF':'refs/heads/wave3a/pid-kernel','GITHUB_RUN_ATTEMPT':'1','GITHUB_RUN_ID':'1'}
+          negatives={'nonowner':{'GITHUB_ACTOR':'other'},'triggering actor mismatch':{'TRIGGERING_ACTOR':'other'},'public repository':{'PRIVATE_REPO':'false'},'wrong branch':{'GITHUB_REF':'refs/heads/main'},'retry':{'GITHUB_RUN_ATTEMPT':'2'},'wrong stage':{'STAGE':'locked-test'},'wrong commit':{'CANDIDATE':'b'*40},'invalid sha':{'CANDIDATE':'invalid'},'missing decision':{'DECISION':' '}}
+          report=[]
+          for label,changes in negatives.items():
+              with tempfile.TemporaryDirectory() as tmp:
+                  r=subprocess.run(['bash','-c',script],cwd=tmp,env={**os.environ,**baseline,**changes},capture_output=True,text=True)
+                  assert r.returncode!=0 and not pathlib.Path(tmp,'evidence/qualification-authorization/authorization.json').exists(),label
+                  report.append({'fixture':label,'refused':True,'exit':r.returncode})
+          # A synthetic valid authorization can be tested in a disposable directory only.
+          for stage in ('runtime-reference','classical-full'):
+              with tempfile.TemporaryDirectory() as tmp:
+                  r=subprocess.run(['bash','-c',script],cwd=tmp,env={**os.environ,**baseline,'STAGE':stage},capture_output=True,text=True)
+                  assert r.returncode==0,r.stderr
+                  a=json.loads(pathlib.Path(tmp,'evidence/qualification-authorization/authorization.json').read_bytes())
+                  assert a['checkout']=='a'*40 and a['stage']==stage and not a['releaseAuthorized'] and not a['lockedTestAuthorized'] and a['gates']=='OPEN'
+                  report.append({'fixture':stage,'syntheticAccepted':True})
+          # The three existing inline entrypoints must execute identical runner code.
+          import re
+          runners=re.findall(r"cat > \.qualification-build/run\.mjs <<'JS'\n(.*?)\n          JS",workflow,re.S)
+          assert len(runners)==3 and len(set(runners))==1
+          pathlib.Path('evidence/wave4/qualification-authorization-fixtures.json').write_text(json.dumps({'scope':'SYNTHETIC_ONLY','actualCampaignAuthorized':False,'fixtures':report,'sharedRunnerBytes':True},indent=2)+'\n')
+          print(json.dumps({'refusalFixtures':len(negatives),'syntheticValidFixtures':2,'actualCampaignAuthorized':False}))
+          PY
       - name: Development-only dataset generation and all-row target parity
         if: always() && steps.jsinstall.outcome == 'success'
         env:
@@ -933,6 +966,15 @@ jobs:
         run: |
           set -euo pipefail
           PYTHONPATH=research .venv/bin/python research/generate_reference.py --full --period "$PERIOD_US" --output evidence/wave4-campaign/reference.json 2>&1 | tee evidence/wave4-campaign/oracle-generation.txt
+          python - <<'PY'
+          import hashlib,json,pathlib,os
+          o=json.loads(pathlib.Path('evidence/wave4-campaign/reference.json').read_bytes())
+          assert o['scope']=='full-shard' and o['period']==int(os.environ['PERIOD_US']) and len(o['cases'])==43
+          expected={'reference_physics.py','reference_control.py','reference_runtime.py','generate_reference.py'}
+          assert set(o['sourceHashes'])==expected
+          for name,digest in o['sourceHashes'].items():
+              assert hashlib.sha256(pathlib.Path('research',name).read_bytes()).hexdigest()==digest
+          PY
       - name: Compare all three integration profiles, retain failures
         if: always() && steps.install.outcome == 'success' && (steps.oracle.outcome == 'success' || steps.oracle.outcome == 'failure')
         run: |
@@ -1297,6 +1339,10 @@ jobs:
         with:
           node-version: '22.23.5'
           package-manager-cache: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: '3.13.18'
+          check-latest: false
       - name: Aggregate exact same-run shard archives and reject incomplete evidence
         env:
           GH_TOKEN: ${{ github.token }}
@@ -1310,7 +1356,44 @@ jobs:
           npm ci --ignore-scripts --strict-peer-deps --engine-strict --no-audit --no-fund
           ./node_modules/.bin/tsc --noEmit false --outDir .qualification-build
           set +e
-          gh run download "$RUN_ID" --pattern "balance-lab-qualification-rows-*-$RUN_ID-$RUN_ATTEMPT" --dir evidence/classical-aggregate/rows > evidence/classical-aggregate/download.txt 2>&1
+          python - <<'PY' > evidence/classical-aggregate/download.txt 2>&1
+          import hashlib,json,os,pathlib,re,stat,subprocess,zipfile
+          root=pathlib.Path('evidence/classical-aggregate')
+          repo=os.environ['GITHUB_REPOSITORY'];run=os.environ['RUN_ID'];attempt=os.environ['RUN_ATTEMPT']
+          pages=json.loads(subprocess.check_output(['gh','api','--paginate','--slurp',f'repos/{repo}/actions/runs/{run}/artifacts?per_page=100']))
+          items=[a for page in pages for a in page['artifacts'] if a['name'].startswith('balance-lab-qualification-rows-') and a['name'].endswith(f'-{run}-{attempt}')]
+          (root/'artifact-metadata.json').write_text(json.dumps(items,indent=2)+'\n')
+          expected_names={f'balance-lab-qualification-rows-{t}-{s}-{run}-{attempt}' for t in (5000,10000,25000,50000) for s in range(5)}|{f'balance-lab-qualification-rows-diagnostics-{run}-{attempt}'}
+          issues=[];seen=set();validated=[]
+          members={'plan.json','rows.jsonl','report.json','commit.txt','shard.json','independent.jsonl','accounting.sha256'}
+          for a in items:
+              name=a['name']
+              try:
+                  assert name in expected_names and name not in seen,'unexpected or duplicate artifact'
+                  seen.add(name)
+                  assert a['expired'] is False and a['workflow_run']['id']==int(run) and a['workflow_run']['head_sha']==os.environ['GITHUB_SHA'],'wrong artifact run/checkout'
+                  digest=a['digest']
+                  assert isinstance(digest,str) and re.fullmatch(r'sha256:[a-f0-9]{64}',digest),'missing GitHub digest'
+                  assert 0<a['size_in_bytes']<=128*1024*1024,'archive size limit'
+                  archive=subprocess.check_output(['gh','api',f'repos/{repo}/actions/artifacts/{a["id"]}/zip'])
+                  assert len(archive)==a['size_in_bytes'] and 'sha256:'+hashlib.sha256(archive).hexdigest()==digest,'GitHub archive digest mismatch'
+                  import io
+                  with zipfile.ZipFile(io.BytesIO(archive)) as z:
+                      info=z.infolist();names=[x.filename for x in info]
+                      assert len(names)==len(set(names)) and set(names)<=members,'unexpected/duplicate member'
+                      assert sum(x.file_size for x in info)<=256*1024*1024,'expanded archive size limit'
+                      dst=root/'rows'/name;dst.mkdir(exist_ok=False)
+                      for x in info:
+                          assert not x.is_dir() and not stat.S_ISLNK(x.external_attr>>16) and not x.flag_bits&1,'invalid member type'
+                          (dst/x.filename).write_bytes(z.read(x))
+                  validated.append({'name':name,'id':a['id'],'sha256':digest})
+              except Exception as exc:
+                  issues.append({'name':name,'error':str(exc)})
+          issues.extend({'name':n,'error':'missing archive'} for n in sorted(expected_names-seen))
+          (root/'artifact-download-verification.json').write_text(json.dumps({'verified':validated,'issues':issues},indent=2)+'\n')
+          print(json.dumps({'verified':len(validated),'issues':issues}))
+          raise SystemExit(2 if issues else 0)
+          PY
           download=$?
           set -e
           printf '%s\n' "$download" > evidence/classical-aggregate/download-exit.txt

@@ -134,14 +134,22 @@ export function classicalReport(planned:readonly Case[],rows:readonly BenchmarkR
   const tilt=(rs:readonly BenchmarkRow[])=>count(rs,r=>physical(r)&&r.terminalReason==='TILT_LIMIT');
   const timing=(rs:readonly BenchmarkRow[],zero:boolean)=>{const eligible=rs.filter(r=>complete(r)&&(r.config.disturbanceNm===0)===zero);return {completed:eligible.length,failed:count(eligible,r=>zero?r.initialSettling?.status==='NOT_SETTLED':r.recovery?.status==='NOT_RECOVERED')};};
   const ratios:number[]=[],zeroViolations:string[]=[],pairs:{caseId:string;ratio:number|null;minimaxRms:number;midpointRms:number}[]=[];let zeroSuccess=0;
+  const effortIds=['torque_rms','clipped_fraction','actuator_work_absolute','actuator_work_signed'] as const;
+  const effort:{caseId:string;metric:string;minimax:number;midpoint:number;difference:number}[]=[];
+  const recoveryPairs:{caseId:string;minimax:number;midpoint:number;difference:number}[]=[];
   for(const c of primary){const m=seen.get(c.id+':'+SOURCES[1]),b=seen.get(c.id+':'+SOURCES[2]);if(!m||!b||!complete(m)||!complete(b))continue;
+   for(const metric of effortIds){const a=numeric(m,metric),v=numeric(b,metric);if(a!==null&&v!==null)effort.push({caseId:c.id,metric,minimax:a,midpoint:v,difference:a-v});}
+   const mr=m.recovery,br=b.recovery;
+   if(mr?.status==='RECOVERED'&&br?.status==='RECOVERED'&&mr.valueS!==null&&br.valueS!==null&&Number.isFinite(mr.valueS)&&Number.isFinite(br.valueS))recoveryPairs.push({caseId:c.id,minimax:mr.valueS,midpoint:br.valueS,difference:mr.valueS-br.valueS});
    const x=numeric(m,'rms_angle'),y=numeric(b,'rms_angle');if(x===null||y===null)continue;
    if(y<=1e-9){if(x<=1e-9)zeroSuccess++;else zeroViolations.push(c.id);pairs.push({caseId:c.id,ratio:null,minimaxRms:x,midpointRms:y});}
    else {const ratio=x/y;ratios.push(ratio);pairs.push({caseId:c.id,ratio,minimaxRms:x,midpointRms:y});}
   }
   const all=[...primary,...coverage];const completeAccounting=primary.length===360&&coverage.length===135&&all.every(c=>SOURCES.every(s=>{const r=seen.get(c.id+':'+s);return r&&determinate(r);}))&&!issues.some(s=>s.includes('T'+String(tsUs).padStart(5,'0')));
   const predicates={accounting:completeAccounting,tiltVsNominal:tilt(M)<=tilt(N),tiltVsMidpoint:tilt(M)<=tilt(B),nonsettledVsMidpoint:timing(M,true).failed<=timing(B,true).failed,nonrecoveredVsMidpoint:timing(M,false).failed<=timing(B,false).failed,zeroBaseline:zeroViolations.length===0,medianRatio:ratios.length>0&&percentile(ratios,.5)!<=1.10};
-  return {tsUs,primary:p,coverage:cov,predicates,pass:Object.values(predicates).every(Boolean),timing:{minimaxInitial:timing(M,true),midpointInitial:timing(B,true),minimaxRecovery:timing(M,false),midpointRecovery:timing(B,false)},paired:{matched:pairs.length,positive:ratios.length,zeroSuccess,zeroViolations,min:percentile(ratios,0),p50:percentile(ratios,.5),p95:percentile(ratios,.95),max:percentile(ratios,1),pairs}};
+  const differences=(v:readonly number[])=>({valid:v.length,min:percentile(v,0),p50:percentile(v,.5),p95:percentile(v,.95),max:percentile(v,1)});
+  const effortTradeoffs={scope:'MATCHED_FULL_HORIZON_PRIMARY',metricDifferences:Object.fromEntries(effortIds.map(id=>[id,differences(effort.filter(r=>r.metric===id).map(r=>r.difference))])),recoveryTimeDifference:differences(recoveryPairs.map(r=>r.difference)),rows:effort,recoveryPairs};
+  return {tsUs,primary:p,coverage:cov,predicates,pass:Object.values(predicates).every(Boolean),effortTradeoffs,timing:{minimaxInitial:timing(M,true),midpointInitial:timing(B,true),minimaxRecovery:timing(M,false),midpointRecovery:timing(B,false)},paired:{matched:pairs.length,positive:ratios.length,zeroSuccess,zeroViolations,min:percentile(ratios,0),p50:percentile(ratios,.5),p95:percentile(ratios,.95),max:percentile(ratios,1),pairs}};
  });
  return {schema:'BL.CLASSICAL.QUALIFICATION.CANDIDATE.1',identity,planned:expected.size,actual:rows.length,issues,periods,pass:exactPopulation&&expected.size===7920&&issues.length===0&&periods.every(p=>p.pass),releaseAuthorized:false};
 }
