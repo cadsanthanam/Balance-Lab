@@ -128,20 +128,32 @@ async function browserSmoke(browser,base,integrity,report,kind){
  ctx.on('response',r=>{if(!allowed.has(r.url()))return;checks.push((async()=>{const expected=allowed.get(r.url());assert.equal(r.status(),200,'Browser asset status');const b=await r.body();assert.equal(b.length,expected.bytes);assert.equal(sha(b),expected.sha256,'Actual browser response differs: '+r.url());row.responses.push({url:r.url(),status:r.status(),sha256:sha(b)});})().then(()=>null,e=>String(e)));});
  const page=await ctx.newPage();page.on('pageerror',e=>row.pageErrors.push(e.message));page.on('worker',w=>row.workers.push(w.url()));
  try{
-  row.browserIdentity=await page.evaluate(()=>({userAgent:navigator.userAgent,hardwareConcurrency:navigator.hardwareConcurrency,screen:[screen.width,screen.height],devicePixelRatio}));
+  row.browserIdentity=await page.evaluate(()=>({userAgent:globalThis.navigator.userAgent,hardwareConcurrency:globalThis.navigator.hardwareConcurrency,screen:[globalThis.screen.width,globalThis.screen.height],devicePixelRatio:globalThis.devicePixelRatio}));
   await page.goto(new URL('index.html#theory',base).href);await expect(page).toHaveTitle('Theory | Balance Lab');
   await expect(page.locator('meta[http-equiv="Content-Security-Policy"]')).toHaveAttribute('content',csp);
   await expect(page.locator('footer code')).toHaveText(integrity.engineBuildId);
   await expect(page.locator('.bl-candidate')).toHaveText(/unqualified/i);
+  // Injection through automation itself is not a CSP test; the inserted script
+  // and attempted fetch must be denied by the document's actual policy.
+  row.cspProbe=await page.evaluate(()=>new Promise(resolve=>{
+   const d=globalThis.document,directives=[];let fetchRejected=false,fetchDone=false,finished=false;
+   const finish=()=>{if(finished)return;finished=true;globalThis.clearTimeout(timer);d.removeEventListener('securitypolicyviolation',violation);resolve({directives,inlineExecuted:d.documentElement.dataset.blCspProbeExecuted==='yes',fetchRejected});};
+   const check=()=>{if(fetchDone&&directives.some(x=>x.startsWith('script-src'))&&directives.includes('connect-src'))finish();};
+   const violation=e=>{directives.push(e.effectiveDirective);check();};
+   const timer=globalThis.setTimeout(finish,5000);d.addEventListener('securitypolicyviolation',violation);
+   const script=d.createElement('script');script.textContent="document.documentElement.dataset.blCspProbeExecuted='yes'";d.head.append(script);script.remove();
+   void globalThis.fetch('https://balance-lab-csp-probe.invalid/').catch(()=>{fetchRejected=true;}).finally(()=>{fetchDone=true;check();});
+  }));
+  assert(!row.cspProbe.inlineExecuted&&row.cspProbe.fetchRejected&&row.cspProbe.directives.some(d=>d.startsWith('script-src'))&&row.cspProbe.directives.includes('connect-src'),'Actual CSP enforcement not established');
   for(const [hash,title] of [['experiment','Experiment'],['controller','Controller design'],['analysis','Analysis'],['theory','Theory']]){
    await page.locator('nav a[href="#'+hash+'"]').click();await expect(page.locator('h1')).toHaveText(title);assert.equal(new URL(page.url()).hash,'#'+hash);row.routes.push(hash);
   }
   if(!mobile)for(const unstable of [false,true]){
-   await page.goto(base);await expect(page.locator('h1')).toHaveText('Experiment');await expect(page.getByRole('button',{name:'Run experiment'})).toHaveAttribute('aria-disabled','true');
+   await page.goto(base);if(unstable)await page.reload();await expect(page.locator('h1')).toHaveText('Experiment');await expect(page.getByRole('button',{name:'Run experiment'})).toHaveAttribute('aria-disabled','true');
    const end=await lane(page,unstable);const evidence=await exportEvidence(page,integrity,unstable);row.workloads.push({id:unstable?'MANUAL_TILT':'CLASSICAL_EQUILIBRIUM',cursorEndS:end,evidence});
   }
   const failed=(await Promise.all(checks)).filter(Boolean);assert.deepEqual(failed,[],'Browser response integrity');
-  assert.deepEqual(row.unexpected,[],'Unexpected browser network requests');assert.deepEqual(row.pageErrors,[],'Page errors');
+  assert(row.requests.every(r=>allowed.has(r.url)&&r.method==='GET'),'Unexpected observed HTTP request');assert.deepEqual(row.unexpected,[],'Unexpected browser network requests');assert.deepEqual(row.pageErrors,[],'Page errors');
   if(!mobile){const worker=integrity.hosted.members.find(m=>m.path.includes('engine.worker-'));assert(row.workers.includes(new URL(worker.path,base).href),'No actual hosted worker observed');}
   row.outcome='PASS';
  }finally{await ctx.close();}

@@ -65,7 +65,7 @@ for(const mount of ['/', '/balance-lab/'] as const){
    await page.goBack();await expect(page.locator('h1')).toHaveText('Analysis');
    await page.goto(base+'#invalid-route');await expect(page).toHaveURL(base+'#experiment');
    for(const unstable of [false,true]){
-    await page.goto(base);await expect(page.locator('h1')).toHaveText('Experiment');await expect(page.getByRole('button',{name:'Run experiment'})).toHaveAttribute('aria-disabled','true');
+    await page.goto(base);if(unstable)await page.reload();await expect(page.locator('h1')).toHaveText('Experiment');await expect(page.getByRole('button',{name:'Run experiment'})).toHaveAttribute('aria-disabled','true');
     const end=await configure(page,unstable);
     await page.screenshot({path:info.outputPath(unstable?'threshold.png':'equilibrium.png'),fullPage:true});
     await page.getByRole('link',{name:'Analysis',exact:true}).click();await page.getByRole('button',{name:'Export evidence ZIP',exact:true}).click();
@@ -84,7 +84,7 @@ for(const mount of ['/', '/balance-lab/'] as const){
    }
    expect(workers.length).toBeGreaterThan(0);
    for(const url of new Set(workers)){expect(allowed(url)).toBe(true);expect(url).toMatch(/\/assets\/engine\.worker-/);const relative=new URL(url).pathname.slice(mount.length),a=await request.get(origin+'/'+relative),b=await request.get(url);expect(a.status()).toBe(200);expect(b.status()).toBe(200);expect(sha256(await a.body())).toBe(sha256(await b.body()));}
-   expect(unexpected).toEqual([]);expect(errors).toEqual([]);outcome='PASS';
+   expect(requests.filter(u=>/^https?:/.test(u)&&!allowed(u))).toEqual([]);expect(unexpected).toEqual([]);expect(errors).toEqual([]);outcome='PASS';
   }finally{
    await info.attach('deployment-observations.json',{body:JSON.stringify({scope:'LOOPBACK_STATIC_DIAGNOSTIC',qualification:'NOT_ESTABLISHED',mount,project:info.project.name,build,probe,requests,workers,unexpected,errors,routes,assets,runs,outcome},null,2),contentType:'application/json'});
    await ctx.close();
