@@ -51,6 +51,15 @@ describe('Independent scientific reference campaign',()=>{
   expect(['smoke','dense-smoke','full','full-shard']).toContain(oracle.scope);
   expect(oracle.cases.length).toBe(oracle.scope==='full'?172:oracle.scope==='full-shard'?43:3);
   if(oracle.scope==='full-shard'){expect([5000,10000,25000,50000]).toContain(oracle.period);expect(oracle.cases.every(c=>c.config.tick===oracle.period)).toBe(true);}
+  if(oracle.scope==='full'||oracle.scope==='full-shard'){
+   const physical=[[0,.6,8,1.5,12],[.55,.6,8,1.5,12],[.8,.6,25,5,2],[.8,.6,-25,-5,2],[.8,.3,8,-1.5,20],[.55,.6,0,0,12],[0,.6,-8,-1.5,12],[.55,.6,-8,-1.5,12],[.8,.3,-8,1.5,20]];
+   const loaded=[physical[1]!,physical[7]!],periods=oracle.scope==='full'?[5000,10000,25000,50000]:[oracle.period];
+   const sources=['nominal','minimax','scheduled'];
+   const key=(p:number[],tick:number|undefined|null,source:string,mode:string)=>JSON.stringify([p,tick,source,mode]);
+   const expected=[...physical.flatMap(p=>periods.flatMap(t=>sources.map(s=>key(p,t,s,'CONDITIONAL')))),...loaded.flatMap(p=>periods.flatMap(t=>sources.flatMap(s=>['NONE','BACK_CALCULATION'].map(m=>key(p,t,s,m))))),...loaded.flatMap(p=>periods.flatMap(t=>['manual-zero','manual-high'].map(s=>key(p,t,s,'CONDITIONAL'))))];
+   const observed=oracle.cases.map(c=>key(c.config.physical,c.config.tick,c.config.source,c.config.mode));
+   expect(new Set(observed).size).toBe(observed.length);expect(observed).toEqual(expected);
+  }
   for(const c of oracle.cases)expect(c.result,c.diagnostic??'missing oracle result').not.toBeNull();
  });
  const fixedPeriods=new Set<number>();
@@ -79,7 +88,9 @@ describe('Independent scientific reference campaign',()=>{
    if(oracle.scope!=='smoke'){
     const times=new Set(r.grid.map(row=>row[0]));
     for(let us=0;us/1e6<=r.time;us+=1000)expect(times.has(us/1e6),'missing 1 ms oracle tick '+us).toBe(true);
+    expect(times.size).toBe(r.grid.length);
     const commands=new Set(r.commands.map(row=>row.tUs));
+    expect(commands.size).toBe(r.commands.length);
     for(let us=0;us/1e6<r.time;us+=c.config.tick)expect(commands.has(us),'missing oracle command '+us).toBe(true);
    }
    let checked=0,maxTheta=0,maxOmega=0;

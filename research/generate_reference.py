@@ -16,6 +16,8 @@ def cases(full):
     loaded=[base[1],(.55,.6,-8,-1.5,12)]
     rows+=list(product(loaded,PERIODS,('nominal','minimax','scheduled'),('NONE','BACK_CALCULATION')))
     rows+=list(product(loaded,PERIODS,('manual-zero','manual-high'),('CONDITIONAL',)))
+    if len(rows)!=172 or len(set(rows))!=172 or any(sum(r[1]==t for r in rows)!=43 for t in PERIODS):
+        raise ArithmeticError("invalid preregistered reference population")
     return rows
 
 def generate(full=False, period=None, dense_smoke=False):

@@ -15,6 +15,13 @@ function* generate(dataset:Case['dataset']):Iterable<Case>{
  for(const tsUs of PERIODS){let n=0;for(const [mpKg,hM] of plants)for(const thetaDeg of primary?AXES.primaryAngles:AXES.coverageAngles)for(const dNm of primary?AXES.primaryDisturbance:AXES.coverageDisturbance)for(const capNm of AXES.caps)yield Object.freeze({id:dataset+'-T'+String(tsUs).padStart(5,'0')+'-'+String(++n).padStart(4,'0'),dataset,tsUs,mpKg,hM,thetaDeg,dNm,capNm,hmaxUs:1000,antiWindup:'CONDITIONAL'});}
 }
 export function cases():readonly Case[]{return Object.freeze([...generate('PRIMARY'),...generate('COVERAGE')]);}
+/** Disjoint deterministic partition of the existing frozen population; no case changes. */
+export function classicalShard(period:number,shard:number):readonly Case[]{
+ if(!PERIODS.some(t=>t===period)||!Number.isInteger(shard)||shard<0||shard>=5)throw Error('Invalid registered shard');
+ const selected=cases().filter(c=>c.tsUs===period).slice(shard*99,(shard+1)*99);
+ if(selected.length!==99)throw Error('Incorrect registered shard cardinality');
+ return Object.freeze(selected);
+}
 export function caseListHash():Result<string>{
  const ordered=[...cases()].sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0);
  return canonicalSha256({generatorId:GENERATOR_ID,version:GENERATOR_VERSION,axes:AXES,cases:ordered},{maxBytes:2*1024*1024,maxDepth:16,maxTokens:100000,maxTokenChars:256,maxContainerEntries:4096});

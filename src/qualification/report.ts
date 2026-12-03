@@ -1,7 +1,10 @@
 /** BL04 §11.2–11.5: planned-denominator accounting and per-period predicates. */
 import type {BenchmarkRow,BenchmarkIdentity} from './classical.js';
-import {SOURCES,PERIODS} from './scenarios.js';
-import type {Case,Source} from './scenarios.js';
+import {SOURCES,PERIODS,cases} from './scenarios.js';
+import {mainConfig,diagnosticConfig} from './classical.js';
+import {canonicalSha256,isSha256,sha256} from '../core/sha256.js';
+import {MODEL_JSON_LIMITS,parseStrictJson} from '../core/strictJson.js';
+import type {Case,Source,Diagnostic} from './scenarios.js';
 import {METRIC_REGISTRY} from '../core/contracts.js';
 export function percentile(values:readonly number[],p:number):number|null{
  if(!Number.isFinite(p)||p<0||p>1||values.some(v=>!Number.isFinite(v)))throw Error('Invalid percentile input');
@@ -14,18 +17,34 @@ function numeric(r:BenchmarkRow,id:string):number|null{
  const m=rows[0];return rows.length===1&&m?.status==='VALID'&&typeof m.value==='number'&&Number.isFinite(m.value)?m.value:null;
 }
 export function determinate(r:BenchmarkRow):boolean{
- if(!physical(r)||r.analysisStatus!=='COMPLETE'||r.tEndS===null||!r.traceRef||!r.gainSha256||!r.initialSettling||!r.recovery)return false;
+ if(!physical(r)||r.analysisStatus!=='COMPLETE'||r.tEndS===null||!Number.isFinite(r.tEndS)||r.tEndS<=0||r.tEndS>8||!r.traceRef||!isSha256(r.gainSha256)||!r.initialSettling||!r.recovery)return false;
  if(r.terminalReason==='HORIZON_REACHED'&&r.tEndS!==8)return false;
- const windows=['O','F','C','POST'];
+ const windows=r.config.lanes.length===1?['O','F','POST']:['O','F','C','POST'];
+ if(r.metrics.length!==windows.length*METRIC_REGISTRY.length)return false;
  for(const id of windows){
   const rows=r.metrics.filter(m=>m.windowId===id);
   if(rows.length!==21||!METRIC_REGISTRY.every(([k,u])=>rows.filter(m=>m.id===k&&m.unit===u).length===1))return false;
   const expected=id==='POST'&&r.config.disturbanceNm===0?'NOT_APPLICABLE':(id==='F'||id==='POST')&&r.terminalReason==='TILT_LIMIT'?'CENSORED':'VALID';
   if(rows.some(m=>m.status!==expected|| (expected==='VALID'?(typeof m.value!=='number'||!Number.isFinite(m.value)):m.value!==null)))return false;
+  for(const m of rows){
+   const w=m.window;
+   if(expected==='NOT_APPLICABLE'){if(w!==null)return false;continue;}
+   const start=id==='POST'?2.75:0,end=id==='O'?r.tEndS:id==='C'?w?.endS:8;
+   if(!w||w.id!==id||w.startS!==start||w.endS!==end||!Number.isFinite(w.endS)||w.endS<=start||w.endS>8||w.durationS!==w.endS-w.startS||(id==='C'&&w.endS>r.tEndS))return false;
+  }
  }
  const i=r.initialSettling.status,j=r.recovery.status,d=r.config.disturbanceNm,initialEnd=d===0?8:2.5;
  if(r.tEndS<initialEnd?i!=='CENSORED':i!=='SETTLED'&&i!=='NOT_SETTLED')return false;
- return d===0?j==='NOT_APPLICABLE':r.terminalReason==='TILT_LIMIT'?j==='CENSORED':j==='RECOVERED'||j==='NOT_RECOVERED';
+ if(!(d===0?j==='NOT_APPLICABLE':r.terminalReason==='TILT_LIMIT'?j==='CENSORED':j==='RECOVERED'||j==='NOT_RECOVERED'))return false;
+ for(const [v,id,start,end] of [[r.initialSettling,'INITIAL',0,initialEnd],[r.recovery,'POST',2.75,8]] as const){
+  if(v.windowId!==id)return false;
+  if(v.status==='NOT_APPLICABLE'){if(v.window!==null||v.valueS!==null)return false;continue;}
+  const w=v.window;
+  if(!w||w.id!==id||w.startS!==start||w.endS!==end||w.durationS!==end-start)return false;
+  if(v.status==='SETTLED'||v.status==='RECOVERED'){if(v.valueS===null||!Number.isFinite(v.valueS)||v.valueS<0||v.valueS>end-start)return false;}
+  else if(v.valueS!==null)return false;
+ }
+ return true;
 }
 const count=(rows:readonly BenchmarkRow[],f:(r:BenchmarkRow)=>boolean)=>rows.filter(f).length;
 function hist<T extends string>(values:readonly T[]):Record<string,number>{const out:Record<string,number>={};for(const v of values)out[v]=(out[v]??0)+1;return out;}
@@ -38,17 +57,73 @@ export function summarize(planned:number,rows:readonly BenchmarkRow[]){
  })));
  return {planned,actual:rows.length,missing:Math.max(0,planned-unique.size),duplicateAttempts:rows.length-unique.size,notExecuted:count(rows,r=>r.execution==='NOT_EXECUTED'),preflightRejected:count(rows,r=>r.preflight==='REJECTED'),faults:hist(rows.filter(r=>r.execution==='INCOMPLETE').map(r=>r.terminalReason??'UNKNOWN')),validPhysical:count(rows,physical),completed:count(rows,r=>physical(r)&&r.terminalReason==='HORIZON_REACHED'),tilt:count(rows,r=>physical(r)&&r.terminalReason==='TILT_LIMIT'),analysisUnavailable:count(rows,r=>r.metrics.some(m=>m.status==='ANALYSIS_UNAVAILABLE')||r.initialSettling?.status==='ANALYSIS_UNAVAILABLE'||r.recovery?.status==='ANALYSIS_UNAVAILABLE'),indeterminate:count(rows,r=>!determinate(r)),initial:hist(rows.map(r=>r.initialSettling?.status??'ABSENT')),recovery:hist(rows.map(r=>r.recovery?.status??'ABSENT')),metricStatus};
 }
-export function classicalReport(planned:readonly Case[],rows:readonly BenchmarkRow[],identity:BenchmarkIdentity){
- const plan=new Map(planned.map(c=>[c.id,c]));
- const expected=new Set(planned.flatMap(c=>SOURCES.map(s=>c.id+':'+s))),seen=new Map<string,BenchmarkRow>(),issues:string[]=[];
- for(const r of rows){const k=r.caseId+':'+r.sourceId;if(!expected.has(k))issues.push('Unexpected '+k);if(seen.has(k))issues.push('Duplicate '+k);else seen.set(k,r);
-  if(Object.keys(identity).some(k=>identity[k as keyof BenchmarkIdentity]!==r.identity[k as keyof BenchmarkIdentity]))issues.push('Identity mismatch '+k);
-  const c=plan.get(r.caseId),p=r.config;
-  if(!c||r.dataset!==c.dataset||r.attempt!==1||p.tsUs!==c.tsUs||p.hmaxUs!==1000||p.horizonUs!==8000000||p.plant.mpKg!==c.mpKg||p.plant.hM!==c.hM||p.theta0Rad!==(c.thetaDeg*Math.PI)/180||p.disturbanceNm!==c.dNm||p.capNm!==c.capNm||p.lanes.map(l=>l.gainSpec.sourceId).join(',')!==SOURCES.join(',')||p.lanes.some(l=>l.antiWindup!=='CONDITIONAL'))issues.push('Case/config mismatch '+k);
-  if(r.gain&&(r.gain.sourceId!==r.sourceId||r.sourceId==='BL.GAIN.FIXED_MINIMAX.1'&&r.gain.designArtifactSha256!==identity.designSha256))issues.push('Gain provenance mismatch '+k);
-  if(!determinate(r))issues.push('Indeterminate '+k);
+const hash=(v:unknown)=>{const r=canonicalSha256(v,MODEL_JSON_LIMITS);return r.ok?r.value:null;};
+const equal=(a:unknown,b:unknown)=>{const x=hash(a);return x!==null&&x===hash(b);};
+const rowKey=(r:BenchmarkRow)=>r.caseId+':'+r.sourceId;
+type PlannedRow=Readonly<{caseId:string;dataset:BenchmarkRow['dataset'];sourceId:BenchmarkRow['sourceId'];config:unknown;laneId:string}>;
+function plannedRows(planned:readonly Case[],ds:readonly Diagnostic[]):readonly PlannedRow[]{
+ return [...planned.flatMap(c=>{const config=mainConfig(c);return config.lanes.map(l=>({caseId:c.id,dataset:c.dataset,sourceId:l.gainSpec.sourceId,config,laneId:l.laneId}));}),...ds.map(d=>({caseId:d.id,dataset:d.dataset,sourceId:d.sourceId,config:diagnosticConfig(d),laneId:'lane-1'}))];
+}
+/** Exact input/identity and physical/analysis admission shared by shards and aggregates. */
+export function auditBenchmarkRows(planned:readonly Case[],ds:readonly Diagnostic[],rows:readonly BenchmarkRow[],identity:BenchmarkIdentity,ordered=false):readonly string[]{
+ const expected=plannedRows(planned,ds),index=new Map(expected.map(e=>[e.caseId+':'+e.sourceId,e])),seen=new Set<string>(),issues:string[]=[];
+ if(index.size!==expected.length)issues.push('Duplicate planned row');
+ const groups=new Map<string,BenchmarkRow[]>();
+ for(const [i,r] of rows.entries()){
+  try{
+   const k=rowKey(r),e=index.get(k);
+   if(!e)issues.push('Unexpected '+k);
+   if(seen.has(k))issues.push('Duplicate '+k);
+   seen.add(k);
+   if(ordered&&(!expected[i]||expected[i]!.caseId+':'+expected[i]!.sourceId!==k))issues.push('Row order mismatch '+k);
+   if(!equal(r.identity,identity)||!Object.values(identity).every(isSha256))issues.push('Identity mismatch '+k);
+   if(!e||r.dataset!==e.dataset||r.attempt!==1||!equal(r.config,e.config))issues.push('Case/config mismatch '+k);
+   if(!r.gain||r.gain.sourceId!==r.sourceId||!isSha256(r.gainSha256)||hash(r.gain)!==r.gainSha256||r.sourceId==='BL.GAIN.FIXED_MINIMAX.1'&&r.gain.designArtifactSha256!==identity.designSha256)issues.push('Gain provenance mismatch '+k);
+   const request=hash({config:r.config,engineBuildId:identity.engineBuildId,artifactManifestSha256:identity.artifactManifestSha256});
+   if(request===null||r.requestHash!==request||!isSha256(r.reproductionHash)||!e||r.traceRef!=='traces/'+r.caseId+'-'+e.laneId+'.json.gz')issues.push('Trace/request binding mismatch '+k);
+   if(!determinate(r))issues.push('Indeterminate '+k);
+   const group=groups.get(r.caseId)??[];group.push(r);groups.set(r.caseId,group);
+  }catch{issues.push('Malformed row '+i);}
  }
- for(const k of expected)if(!seen.has(k))issues.push('Missing '+k);
+ for(const k of index.keys())if(!seen.has(k))issues.push('Missing '+k);
+ for(const [id,group] of groups){
+  if(group.length!==4||!planned.some(c=>c.id===id))continue;
+  const end=Math.min(...group.map(r=>r.tEndS??NaN));
+  if(!Number.isFinite(end)||group.some(r=>r.reproductionHash!==group[0]!.reproductionHash||r.metrics.filter(m=>m.windowId==='C').some(m=>m.window?.endS!==end)))issues.push('Comparison ownership mismatch '+id);
+ }
+ return issues;
+}
+export type ShardBinding=Readonly<{checkout:string;runId:string;runAttempt:string;mode:'full'|'diagnostics'|'smoke';period:number|null;shard:number|null}>;
+export type ShardEnvelope=Readonly<{schema:'BL.CLASSICAL.SHARD.1';binding:ShardBinding;identity:BenchmarkIdentity;rowsSha256:string;rowCount:number;traceDigests:Readonly<Record<string,string>>;completed:boolean}>;
+/** Raw row digest, exact ordered registry and trace population. Missing or failed shards cannot pass. */
+export function inspectShard(envelope:ShardEnvelope,raw:Uint8Array,binding:ShardBinding,identity:BenchmarkIdentity,planned:readonly Case[],ds:readonly Diagnostic[]):Readonly<{rows:readonly BenchmarkRow[];issues:readonly string[]}>{
+ const issues:string[]=[],rows:BenchmarkRow[]=[];
+ try{
+  if(envelope.schema!=='BL.CLASSICAL.SHARD.1'||!equal(envelope.binding,binding)||!equal(envelope.identity,identity))issues.push('Shard identity mismatch');
+  if(!/^[a-f0-9]{40}$/.test(binding.checkout)||!/^\d+$/.test(binding.runId)||!/^\d+$/.test(binding.runAttempt))issues.push('Invalid execution binding');
+  if(envelope.rowsSha256!==sha256(raw))issues.push('Row bytes digest mismatch');
+  if(envelope.completed!==true)issues.push('Shard not completed');
+  const text=new TextDecoder('utf-8',{fatal:true}).decode(raw);
+  if(text.length&&!text.endsWith('\n'))issues.push('Unterminated JSONL row');
+  for(const line of text.split('\n').slice(0,-1)){
+   const parsed=parseStrictJson(new TextEncoder().encode(line),MODEL_JSON_LIMITS);
+   if(!parsed.ok||!parsed.value||typeof parsed.value!=='object'||Array.isArray(parsed.value)){issues.push('Malformed JSONL row');continue;}
+   rows.push(parsed.value as unknown as BenchmarkRow);
+  }
+  if(envelope.rowCount!==rows.length)issues.push('Shard row count mismatch');
+  const refs=rows.flatMap(r=>typeof r.traceRef==='string'?[r.traceRef]:[]);
+  const keys=Object.keys(envelope.traceDigests);
+  if(new Set(refs).size!==refs.length||keys.length!==refs.length||refs.some(k=>!Object.hasOwn(envelope.traceDigests,k)||!isSha256(envelope.traceDigests[k])))issues.push('Trace digest population mismatch');
+  issues.push(...auditBenchmarkRows(planned,ds,rows,identity,true));
+ }catch{issues.push('Malformed shard evidence');}
+ return {rows,issues};
+}
+export function classicalReport(planned:readonly Case[],rows:readonly BenchmarkRow[],identity:BenchmarkIdentity){
+ const expected=new Set(planned.flatMap(c=>SOURCES.map(s=>c.id+':'+s))),seen=new Map<string,BenchmarkRow>();
+ const issues=[...auditBenchmarkRows(planned,[],rows,identity)];
+ for(const r of rows){try{const k=rowKey(r);if(expected.has(k)&&!seen.has(k)&&r.config&&Array.isArray(r.metrics))seen.set(k,r);}catch{/* malformed row remains in issues */}}
+ const frozen=cases();
+ const exactPopulation=planned.length===frozen.length&&planned.every((c,i)=>equal(c,frozen[i]));
  const periods=PERIODS.map(tsUs=>{
   const primary=planned.filter(c=>c.tsUs===tsUs&&c.dataset==='PRIMARY'),coverage=planned.filter(c=>c.tsUs===tsUs&&c.dataset==='COVERAGE');
   const group=(cs:readonly Case[],s:Source)=>cs.flatMap(c=>{const r=seen.get(c.id+':'+s);return r?[r]:[];});
@@ -68,5 +143,5 @@ export function classicalReport(planned:readonly Case[],rows:readonly BenchmarkR
   const predicates={accounting:completeAccounting,tiltVsNominal:tilt(M)<=tilt(N),tiltVsMidpoint:tilt(M)<=tilt(B),nonsettledVsMidpoint:timing(M,true).failed<=timing(B,true).failed,nonrecoveredVsMidpoint:timing(M,false).failed<=timing(B,false).failed,zeroBaseline:zeroViolations.length===0,medianRatio:ratios.length>0&&percentile(ratios,.5)!<=1.10};
   return {tsUs,primary:p,coverage:cov,predicates,pass:Object.values(predicates).every(Boolean),timing:{minimaxInitial:timing(M,true),midpointInitial:timing(B,true),minimaxRecovery:timing(M,false),midpointRecovery:timing(B,false)},paired:{matched:pairs.length,positive:ratios.length,zeroSuccess,zeroViolations,min:percentile(ratios,0),p50:percentile(ratios,.5),p95:percentile(ratios,.95),max:percentile(ratios,1),pairs}};
  });
- return {schema:'BL.CLASSICAL.QUALIFICATION.CANDIDATE.1',identity,planned:expected.size,actual:rows.length,issues,periods,pass:expected.size===7920&&issues.length===0&&periods.every(p=>p.pass),releaseAuthorized:false};
+ return {schema:'BL.CLASSICAL.QUALIFICATION.CANDIDATE.1',identity,planned:expected.size,actual:rows.length,issues,periods,pass:exactPopulation&&expected.size===7920&&issues.length===0&&periods.every(p=>p.pass),releaseAuthorized:false};
 }

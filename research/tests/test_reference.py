@@ -40,4 +40,12 @@ def test_signed_event():
     assert a['reason']==b['reason']=='TILT_LIMIT';assert a['sign']==-b['sign']==1
     assert a['time']==pytest.approx(b['time'],abs=1e-10);assert a['state']==pytest.approx([-x for x in b['state']],abs=1e-9)
 
-def test_campaign_count():assert len(cases(True))==172
+def test_campaign_count():
+    rows=cases(True)
+    assert len(rows)==len(set(rows))==172
+    for tick in (5000,10000,25000,50000):
+        shard=[r for r in rows if r[1]==tick]
+        assert len(shard)==43
+        assert sum(r[3]=='CONDITIONAL' and r[2] in ('nominal','minimax','scheduled') for r in shard)==27
+        assert sum(r[3] in ('NONE','BACK_CALCULATION') for r in shard)==12
+        assert sum(r[2] in ('manual-zero','manual-high') for r in shard)==4

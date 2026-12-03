@@ -77,7 +77,9 @@ async function execute(caseId:string,dataset:BenchmarkRow['dataset'],config:Inte
 export function runClassicalCase(c:Case,identity:BenchmarkIdentity,fixed:ValidatedFixedDesign,sink:EvidenceSink,h:AnalysisHooks={}):Promise<readonly BenchmarkRow[]>{
  return execute(c.id,c.dataset,mainConfig(c),identity,fixed,sink,h);
 }
+export function diagnosticConfig(d:Diagnostic):InternalConfig{
+ return Object.freeze({...d.config,comparisonFactor:'GAIN_SOURCE',lanes:Object.freeze([{laneId:'lane-1' as const,gainSpec:d.gainSpec,antiWindup:d.mode}])});
+}
 export function runDiagnostic(d:Diagnostic,identity:BenchmarkIdentity,fixed:ValidatedFixedDesign,sink:EvidenceSink,h:AnalysisHooks={}):Promise<readonly BenchmarkRow[]>{
- const config:InternalConfig=Object.freeze({...d.config,comparisonFactor:'GAIN_SOURCE',lanes:Object.freeze([{laneId:'lane-1' as const,gainSpec:d.gainSpec,antiWindup:d.mode}])});
- return execute(d.id,d.dataset,config,identity,fixed,sink,h);
+ return execute(d.id,d.dataset,diagnosticConfig(d),identity,fixed,sink,h);
 }

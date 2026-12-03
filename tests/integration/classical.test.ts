@@ -5,10 +5,11 @@ import {FIXED_ARTIFACT_SHA256,validateFixedDesign,searchFixedPeriod,isValidatedF
 import {resolveClassicalGain} from '../../src/control/classicalGainResolver.js';
 import {createPlant} from '../../src/physics/plant.js';
 import {sha256} from '../../src/core/sha256.js';
-import {cases,caseListHash,diagnostics,SOURCES,PERIODS} from '../../src/qualification/scenarios.js';
-import {makeIdentity,runClassicalCase} from '../../src/qualification/classical.js';
+import {cases,caseListHash,diagnostics,classicalShard,SOURCES,PERIODS} from '../../src/qualification/scenarios.js';
+import {makeIdentity,runClassicalCase,runDiagnostic} from '../../src/qualification/classical.js';
 import type {BenchmarkRow} from '../../src/qualification/classical.js';
-import {classicalReport,percentile,determinate} from '../../src/qualification/report.js';
+import {classicalReport,percentile,determinate,auditBenchmarkRows,inspectShard} from '../../src/qualification/report.js';
+import type {ShardBinding,ShardEnvelope} from '../../src/qualification/report.js';
 import {validateExperimentConfig} from '../../src/experiments/config.js';
 const get=<T>(r:Result<T>):T=>{if(!r.ok)throw Error(r.detail);return r.value;};
 const bytes=new TextEncoder().encode(JSON.stringify(fixedArtifact));
@@ -42,6 +43,12 @@ describe('Preregistered classical qualification',()=>{
   expect(cs.filter(c=>c.dataset==='PRIMARY').every(c=>![0,.2,.4,.6,.8].includes(c.mpKg))).toBe(true);
   expect(cs.filter(c=>c.dataset==='COVERAGE'&&c.mpKg===0)).toHaveLength(216);expect(get(caseListHash())).toMatch(/^[a-f0-9]{64}$/);
  });
+ it('all twenty shards partition the exact frozen registry without overlap',()=>{
+  const all=PERIODS.flatMap(period=>[0,1,2,3,4].flatMap(shard=>classicalShard(period,shard)));
+  expect(all).toHaveLength(1980);expect(new Set(all.map(c=>c.id)).size).toBe(1980);
+  expect([...all].sort((a,b)=>a.id.localeCompare(b.id))).toEqual([...cases()].sort((a,b)=>a.id.localeCompare(b.id)));
+  expect(()=>classicalShard(5000,5)).toThrow();expect(()=>classicalShard(5000,-1)).toThrow();expect(()=>classicalShard(1,0)).toThrow();
+ });
  it('diagnostics retain every classical preset lane, EXP-05 distinct spec only',()=>{
   const ds=get(diagnostics());expect(new Set(ds.map(d=>d.id)).size).toBe(ds.length);
   expect(ds.every(d=>d.sourceId!=='BL.GAIN.ML.1')).toBe(true);
@@ -62,5 +69,30 @@ describe('Preregistered classical qualification',()=>{
   expect(validateExperimentConfig(rows[0]!.config).ok).toBe(false);
   const report=classicalReport([c],rows,identity);expect(report.actual).toBe(4);expect(report.pass).toBe(false);
   expect(classicalReport([c],[...rows,rows[0]!],identity).issues.some(x=>x.startsWith('Duplicate'))).toBe(true);
+  expect(auditBenchmarkRows([c],[],rows,identity,true)).toEqual([]);
+  const binding:ShardBinding={checkout:'1'.repeat(40),runId:'123',runAttempt:'1',mode:'smoke',period:null,shard:null};
+  const raw=new TextEncoder().encode(rows.map(r=>JSON.stringify(r)+'\n').join(''));
+  const envelope:ShardEnvelope={schema:'BL.CLASSICAL.SHARD.1',binding,identity,rowsSha256:sha256(raw),rowCount:4,traceDigests:Object.fromEntries(rows.map(r=>[r.traceRef!,sha256(new TextEncoder().encode(r.traceRef!))])),completed:true};
+  expect(inspectShard(envelope,raw,binding,identity,[c],[]).issues).toEqual([]);
+  expect(inspectShard({...envelope,completed:false},raw,binding,identity,[c],[]).issues).toContain('Shard not completed');
+  expect(inspectShard({...envelope,rowsSha256:'0'.repeat(64)},raw,binding,identity,[c],[]).issues).toContain('Row bytes digest mismatch');
+  expect(inspectShard(envelope,raw,{...binding,runAttempt:'2'},identity,[c],[]).issues).toContain('Shard identity mismatch');
+  expect(inspectShard({...envelope,traceDigests:{}},raw,binding,identity,[c],[]).issues).toContain('Trace digest population mismatch');
+  expect(auditBenchmarkRows([c],[],rows.slice(1),identity).some(x=>x.startsWith('Missing'))).toBe(true);
+  expect(auditBenchmarkRows([c],[],[...rows.slice(1),rows[1]!],identity).some(x=>x.startsWith('Duplicate'))).toBe(true);
+  expect(auditBenchmarkRows([c],[],[...rows].reverse(),identity,true).some(x=>x.startsWith('Row order mismatch'))).toBe(true);
+  const first=rows[0]!;
+  for(const altered of [{...first,gainSha256:'0'.repeat(64)},{...first,traceRef:'traces/wrong.json.gz'},{...first,requestHash:'0'.repeat(64)},{...first,identity:{...identity,engineBuildId:'0'.repeat(64)}},{...first,config:{...first.config,seed:1} as unknown as BenchmarkRow['config']},{...first,tEndS:NaN},{...first,metrics:[...first.metrics,first.metrics[0]!]}]){
+   expect(auditBenchmarkRows([c],[],[altered,...rows.slice(1)],identity).length).toBeGreaterThan(0);
+  }
+  const invalid=new TextEncoder().encode('{"caseId":"one","caseId":"two"}\n');
+  expect(inspectShard({...envelope,rowsSha256:sha256(invalid)},invalid,binding,identity,[c],[]).issues).toContain('Malformed JSONL row');
+ },180000);
+ it('real supplementary case is bound to its exact single-lane plan',async()=>{
+  const d=get(diagnostics()).find(x=>x.experimentId==='EXP-05'&&x.dataset==='ANTI_WINDUP'&&x.mode==='CONDITIONAL')!;
+  const rows=await runDiagnostic(d,identity,fixed,async()=>{},{yieldTask:async()=>{}});
+  expect(rows).toHaveLength(1);expect(auditBenchmarkRows([], [d],rows,identity,true)).toEqual([]);
+  expect(auditBenchmarkRows([], [d],[],identity)).toEqual(['Missing '+d.id+':'+d.sourceId]);
+  expect(auditBenchmarkRows([], [d],[...rows,...rows],identity).some(x=>x.startsWith('Duplicate'))).toBe(true);
  },180000);
 });
