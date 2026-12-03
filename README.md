@@ -36,6 +36,12 @@ npm run smoke:public -- --candidate --local-candidate
 
 The smoke runner verifies exact static root and repository-subpath assets, worker startup, CSP, hash routing, representative classical runs, replay and evidence export. It does not deploy. The verified build and matching integrity report are required; copying a report from another build is invalid.
 
+## Private scientific campaigns
+
+The cumulative draft-PR workflow executes representative preregistered cases and independent comparisons. Full campaigns require an explicit repository-owner dispatch on the private development branch, exact commit SHA, recorded authorization/reason and scope `runtime-reference` or `classical-full`. The workflow rejects nonowner, mismatched commit, nonprivate, wrong branch and automatic rerun invocations. Review failed attempts and retain their evidence before any further authorization. This does not authorize ML training, locked test access, Pages deployment or gate closure.
+
+Runtime: four period shards of 43 oracle configurations, three candidate integration profiles each (516 comparisons), plus signed high-gain diagnostic. Classical: twenty disjoint 99-case shards (396 lane rows each; 7,920 main lanes) plus all registered supplementary diagnostics. Same-run accounting, trace hashes and independent nonlinear/observed-window parity are checked. Full independent metric-window and timing coverage, raw archive reverification and historical numerical failures remain outstanding. Retain private artifacts before expiration.
+
 ## Release and hosting
 
 The default intended hosting is GitHub Pages, subject to the owner's account capabilities and publication decision. The repository must remain private unless the owner explicitly approves source disclosure. The Pages workflow currently refuses every invocation before checkout, artifact access or publication. It deliberately has no Pages write permission or deployment action. Do not enable Pages, change visibility, promote artifacts or distribute the candidate publicly on the strength of CI alone.

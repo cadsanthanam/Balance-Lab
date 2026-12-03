@@ -4,11 +4,29 @@ on:
     branches: [main]
     types: [opened, synchronize, reopened]
   workflow_dispatch:
+    inputs:
+      qualification_stage:
+        description: Private campaign scope (legacy Wave 2 is default)
+        type: choice
+        required: true
+        default: wave2
+        options:
+          - wave2
+          - runtime-reference
+          - classical-full
+      candidate_sha:
+        description: Exact immutable candidate commit for nonlegacy campaign
+        type: string
+        required: false
+      decision:
+        description: Owner authorization record and reason for nonlegacy campaign
+        type: string
+        required: false
 permissions:
   contents: read
 jobs:
   wave2:
-    if: github.event_name == 'workflow_dispatch' || (github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'wave2/physical-system')
+    if: (github.event_name == 'workflow_dispatch' && inputs.qualification_stage == 'wave2') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'wave2/physical-system')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -505,7 +523,7 @@ jobs:
           npm test -- tests/unit/metrics.test.ts --reporter=verbose 2>&1 | tee evidence/wave4/metric-parity.txt
           test "$(grep -c 'BL_METRIC_ORACLE_CASE {' evidence/wave4/metric-parity.txt)" = 15
       - name: Execute preregistered four-period classical diagnostic sample
-        if: always() && steps.jsinstall.outcome == 'success' && github.event.pull_request.head.sha == '88207183647d5d77e07df34007300eb8c3051bf9'
+        if: always() && steps.jsinstall.outcome == 'success'
         id: classicalsmoke
         env:
           BENCHMARK_DIR: evidence/wave5f-smoke
@@ -518,53 +536,67 @@ jobs:
           cat > .qualification-build/run.mjs <<'JS'
           import fs from 'node:fs';
           import {gzipSync} from 'node:zlib';
+          import {execFileSync} from 'node:child_process';
           import {validateFixedDesign} from './src/control/fixedDesign.js';
-          import {cases,diagnostics} from './src/qualification/scenarios.js';
+          import {cases,diagnostics,classicalShard,PERIODS} from './src/qualification/scenarios.js';
           import {makeIdentity,runClassicalCase,runDiagnostic} from './src/qualification/classical.js';
-          import {classicalReport,determinate} from './src/qualification/report.js';
+          import {classicalReport,inspectShard} from './src/qualification/report.js';
           import {createHash} from 'node:crypto';
           const dir=process.env.BENCHMARK_DIR;
           fs.mkdirSync(dir+'/traces',{recursive:true});
-          const bytes=fs.readFileSync('models/fixed-minimax.json');
-          const admitted=validateFixedDesign(bytes);
+          const sha=b=>createHash('sha256').update(b).digest('hex');
+          const canonical=v=>JSON.stringify(v===null||typeof v!=='object'?v:Array.isArray(v)?v.map(x=>JSON.parse(canonical(x))):Object.fromEntries(Object.keys(v).sort().map(k=>[k,JSON.parse(canonical(v[k]))])));
+          const git=(...a)=>execFileSync('git',a,{maxBuffer:8*1024*1024});
+          const checkout=git('rev-parse','HEAD').toString().trim();
+          if(checkout!==process.env.GITHUB_SHA)throw Error('Checkout identity mismatch');
+          const bytes=fs.readFileSync('models/fixed-minimax.json'),admitted=validateFixedDesign(bytes);
           if(!admitted.ok)throw Error(admitted.detail);
-          const fixed=admitted.value,build=createHash('sha256').update(fs.readFileSync(dir+'/commit.txt')).digest('hex');
-          const artifactManifest=createHash('sha256').update(bytes).digest('hex');
-          const identity=makeIdentity(build,artifactManifest,fixed);
-          const all=cases(),mode=process.env.BENCHMARK_MODE??'smoke';
-          let plan,diag=[];
-          if(mode==='smoke'){
-            // Frozen first primary case at each period; no outcome-based selection.
-            plan=[5000,10000,25000,50000].map(t=>all.find(c=>c.tsUs===t&&c.dataset==='PRIMARY'));
-          }else if(mode==='diagnostics'){
-            plan=[];const d=diagnostics();if(!d.ok)throw Error(d.detail);diag=d.value;
-          }else{
-            const period=Number(process.env.PERIOD_US),shard=Number(process.env.SHARD);
-            if(![5000,10000,25000,50000].includes(period)||!Number.isInteger(shard)||shard<0||shard>=5)throw Error('Invalid registered shard');
-            plan=all.filter(c=>c.tsUs===period).slice(shard*99,(shard+1)*99);
-            if(plan.length!==99)throw Error('Wrong shard cardinality');
-          }
-          fs.writeFileSync(dir+'/plan.json',JSON.stringify({mode,identity,all,selected:plan,diagnostics:diag}));
+          const fixed=admitted.value,base=fs.readFileSync('docs/ADOPTED_BASELINE.json'),record=JSON.parse(base);
+          const excluded=new Set(['docs/ADOPTED_BASELINE.json','docs/BL_FILE_BUILD_MANIFEST.csv','docs/BL_MASTER_BUILD_CHECKLIST.md']);
+          const source=git('ls-files','-z').toString().split('\0').filter(Boolean).sort().filter(p=>!excluded.has(p)).map(path=>({path,sha256:sha(fs.readFileSync(path))}));
+          git('diff','--quiet','HEAD','--');
+          const artifactManifestSha256=sha(canonical({domain:'BL.PRIVATE.CLASSICAL_CANDIDATE.1',fixedDigest:sha(bytes),learned:null}));
+          const build=sha(canonical({domain:'BL.WAVE8.CANDIDATE.1',sourceTreeDigest:sha(canonical(source)),baselineManifestSha256:sha(base),dependencyLockDigest:sha(canonical({npm:sha(fs.readFileSync('package-lock.json')),python:sha(fs.readFileSync('research/requirements.lock.txt')),toolchain:record.toolchain})),artifactManifestSha256}));
+          const identity=makeIdentity(build,artifactManifestSha256,fixed);
+          if(checkout!==fs.readFileSync(dir+'/commit.txt','utf8').trim())throw Error('Wrong recorded checkout');
+          const all=cases(),mode=process.env.BENCHMARK_MODE;
+          let plan=[],diag=[],period=null,shard=null;
+          if(mode==='smoke')plan=PERIODS.map(t=>all.find(c=>c.tsUs===t&&c.dataset==='PRIMARY'));
+          else if(mode==='diagnostics'){const d=diagnostics();if(!d.ok)throw Error(d.detail);diag=d.value;}
+          else if(mode==='full'){period=Number(process.env.PERIOD_US);shard=Number(process.env.SHARD);plan=classicalShard(period,shard);}
+          else throw Error('Unknown qualification mode');
+          const binding={checkout,runId:process.env.GITHUB_RUN_ID,runAttempt:process.env.GITHUB_RUN_ATTEMPT,mode,period,shard};
+          fs.writeFileSync(dir+'/plan.json',JSON.stringify({binding,identity,all,selected:plan,diagnostics:diag}));
           fs.writeFileSync(dir+'/rows.jsonl','');
-          const rows=[];
+          const rows=[],traceDigests={};
           const sink=async(row,trace)=>{
             if(trace&&row.traceRef){
+              const h=trace.header,re=h.resolvedExperiment;
+              if(h.requestId!==row.caseId||h.requestHash!==row.requestHash||h.reproductionHash!==row.reproductionHash||re.engineBuildId!==identity.engineBuildId||re.artifactManifestSha256!==identity.artifactManifestSha256||trace.terminal.reason!==row.terminalReason||trace.terminal.tS!==row.tEndS||row.traceRef!=='traces/'+row.caseId+'-'+h.laneId+'.json.gz'||Object.hasOwn(traceDigests,row.traceRef))throw Error('Trace ownership mismatch');
               const wire={...trace,states:Array.from(trace.states),segments:Array.from(trace.segments),commandNumbers:Array.from(trace.commandNumbers),commandFlags:Array.from(trace.commandFlags)};
-              fs.writeFileSync(dir+'/'+row.traceRef,gzipSync(JSON.stringify(wire),{level:1}));
+              const compressed=gzipSync(JSON.stringify(wire),{level:1});
+              fs.writeFileSync(dir+'/'+row.traceRef,compressed,{flag:'wx'});
+              traceDigests[row.traceRef]=sha(compressed);
             }
             fs.appendFileSync(dir+'/rows.jsonl',JSON.stringify(row)+'\n');rows.push(row);
             console.log(JSON.stringify({caseId:row.caseId,source:row.sourceId,terminal:row.terminalReason,analysis:row.analysisStatus,diagnostic:row.diagnostic}));
           };
-          let stopped=false;process.on('SIGTERM',()=>{stopped=true;});const hooks={cancelled:()=>stopped};
+          let stopped=false,completed=false;
+          process.on('SIGTERM',()=>{stopped=true;});const hooks={cancelled:()=>stopped};
           try{
-           for(const c of plan){if(stopped)break;await runClassicalCase(c,identity,fixed,sink,hooks);}
-           for(const d of diag){if(stopped)break;await runDiagnostic(d,identity,fixed,sink,hooks);}
+            for(const c of plan){if(stopped)break;await runClassicalCase(c,identity,fixed,sink,hooks);}
+            for(const d of diag){if(stopped)break;await runDiagnostic(d,identity,fixed,sink,hooks);}
+            completed=!stopped;
           }finally{
-           const report=classicalReport(plan,rows.filter(r=>r.dataset==='PRIMARY'||r.dataset==='COVERAGE'),identity);
-           const diagnosticIssues=rows.filter(r=>r.dataset==='REFINEMENT'||r.dataset==='ANTI_WINDUP').filter(r=>r.preflight!=='ACCEPTED'||r.execution!=='TERMINATED'||r.analysisStatus!=='COMPLETE').map(r=>r.caseId+':'+r.sourceId);
-           fs.writeFileSync(dir+'/report.json',JSON.stringify({...report,selectedOnly:true,fullCampaignPass:false,diagnosticPlanned:diag.length,diagnosticActual:rows.length-report.actual,diagnosticIssues,stopped}));
+            const raw=fs.readFileSync(dir+'/rows.jsonl');
+            const envelope={schema:'BL.CLASSICAL.SHARD.1',binding,identity,rowsSha256:sha(raw),rowCount:rows.length,traceDigests,completed};
+            fs.writeFileSync(dir+'/shard.json',JSON.stringify(envelope,null,2));
+            const check=inspectShard(envelope,raw,binding,identity,plan,diag),issues=[...check.issues];
+            for(const [ref,digest] of Object.entries(traceDigests))if(sha(fs.readFileSync(dir+'/'+ref))!==digest)issues.push('Trace bytes mismatch '+ref);
+            const report=classicalReport(plan,rows.filter(r=>r.dataset==='PRIMARY'||r.dataset==='COVERAGE'),identity);
+            fs.writeFileSync(dir+'/report.json',JSON.stringify({...report,selectedOnly:true,fullCampaignPass:false,diagnosticPlanned:diag.length,diagnosticActual:rows.length-report.actual,shardIssues:issues,stopped}));
+            if(issues.length)process.exitCode=2;
           }
-          if(rows.length!==4*plan.length+diag.length||stopped||rows.some(r=>r.dataset==='PRIMARY'||r.dataset==='COVERAGE'?!determinate(r):r.execution!=='TERMINATED'||r.analysisStatus!=='COMPLETE'))process.exitCode=2;
           JS
           node .qualification-build/run.mjs 2>&1 | tee "$BENCHMARK_DIR/run.txt"
       - name: Independent nonlinear and dense metric comparison on diagnostic sample
@@ -572,7 +604,7 @@ jobs:
         run: |
           set -euo pipefail
           test -s evidence/wave5f-smoke/rows.jsonl
-          PYTHONPATH=research .venv/bin/python research/reference_metrics.py --benchmark-rows evidence/wave5f-smoke/rows.jsonl --output evidence/wave5f-smoke/independent.jsonl --limit 4
+          PYTHONPATH=research .venv/bin/python research/reference_metrics.py --benchmark-rows evidence/wave5f-smoke/rows.jsonl --output evidence/wave5f-smoke/independent.jsonl
       - name: Preserve classical diagnostic evidence
         if: always()
         run: |
@@ -793,10 +825,77 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  qualification-authorization:
+    if: github.event_name == 'workflow_dispatch' && inputs.qualification_stage != 'wave2'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Validate explicit private owner dispatch before checkout
+        env:
+          STAGE: ${{ inputs.qualification_stage }}
+          CANDIDATE: ${{ inputs.candidate_sha }}
+          DECISION: ${{ inputs.decision }}
+          OWNER: ${{ github.repository_owner }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          PRIVATE_REPO: ${{ github.event.repository.private }}
+        run: |
+          set -euo pipefail
+          test "$PRIVATE_REPO" = true
+          test "$GITHUB_ACTOR" = "$OWNER"
+          test "$TRIGGERING_ACTOR" = "$OWNER"
+          test "$GITHUB_REF" = refs/heads/wave3a/pid-kernel
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$STAGE" = runtime-reference || test "$STAGE" = classical-full
+          [[ "$CANDIDATE" =~ ^[a-f0-9]{40}$ ]]
+          test "$CANDIDATE" = "$GITHUB_SHA"
+          test -n "${DECISION//[[:space:]]/}"
+          test "${#DECISION}" -le 2000
+          mkdir -p evidence/qualification-authorization
+          python - <<'PY'
+          import json,os,pathlib
+          e=os.environ
+          data={'schema':'BL.PRIVATE.CAMPAIGN.AUTHORIZATION.1','stage':e['STAGE'],'checkout':e['CANDIDATE'],'owner':e['OWNER'],'decision':e['DECISION'],'runId':e['GITHUB_RUN_ID'],'runAttempt':e['GITHUB_RUN_ATTEMPT'],'releaseAuthorized':False,'lockedTestAuthorized':False,'gates':'OPEN'}
+          pathlib.Path('evidence/qualification-authorization/authorization.json').write_text(json.dumps(data,indent=2)+'\n')
+          PY
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify exact checkout and frozen qualification inputs
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python - <<'PY'
+          import csv,hashlib,json,pathlib,subprocess
+          def read(p):return pathlib.Path(p).read_bytes()
+          def sha(b):return hashlib.sha256(b).hexdigest()
+          record='docs/ADOPTED_BASELINE.json'
+          assert read(record)==subprocess.check_output(['git','show','460eecac567b12cb5bd76448bf527a1b1c4ba9bf:'+record])
+          b=json.loads(read(record))
+          for item in b['owners']:
+              assert sha(read(item['path']))==item['sha256']
+          for item in b['planning']:
+              assert sha(subprocess.check_output(['git','show',b['snapshot']['commitSha']+':'+item['path']]))==item['sha256']
+          for file,key in [('package-lock.json','npmLockSha256'),('research/requirements.lock.txt','pythonLockSha256')]:
+              assert sha(read(file))==b['toolchain'][key]
+          manifest={r['path'] for r in csv.DictReader(pathlib.Path('docs/BL_FILE_BUILD_MANIFEST.csv').open())}
+          actual={x for x in subprocess.check_output(['git','ls-files','-z']).decode().split('\x00') if x}
+          assert actual<=manifest
+          assert not any(pathlib.Path('models',x).exists() for x in ('ml-params.json','simple-regression.json','ml-manifest.json'))
+          PY
+      - name: Preserve private campaign authorization
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: balance-lab-qualification-authorization-${{ github.run_id }}-${{ github.run_attempt }}
+          path: evidence/qualification-authorization/
+          retention-days: 30
+          if-no-files-found: warn
+
   wave4-campaign:
-    # Full campaign stays attached to the exact Wave 4F candidate; no duplicate campaign on Wave 5A.
-    needs: wave4-candidate
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'wave3a/pid-kernel' && github.event.pull_request.head.sha == '0870ab5a1f7aa6c8e919bb19f51fd63e88273a30'
+    needs: qualification-authorization
+    if: github.event_name == 'workflow_dispatch' && inputs.qualification_stage == 'runtime-reference'
     strategy:
       fail-fast: false
       matrix:
@@ -822,6 +921,7 @@ jobs:
           set -euo pipefail
           mkdir -p evidence/wave4-campaign
           git rev-parse HEAD > evidence/wave4-campaign/commit.txt
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           npm ci --ignore-scripts --strict-peer-deps --engine-strict --no-audit --no-fund
           python -m venv .venv
           .venv/bin/python -m pip install --require-hashes --only-binary=:all: -r research/requirements.lock.txt
@@ -842,6 +942,7 @@ jobs:
           trap 'cp evidence/wave4-campaign/committed-smoke.json tests/fixtures/reference.json' EXIT
           cp evidence/wave4-campaign/reference.json tests/fixtures/reference.json
           npm test -- tests/integration/reference.test.ts --reporter=verbose 2>&1 | tee evidence/wave4-campaign/comparison.txt
+          test "$(grep -c 'BL_REFERENCE_RESULT {' evidence/wave4-campaign/comparison.txt)" = 129
       - name: Hash all actual shard evidence
         if: always()
         run: |
@@ -859,7 +960,8 @@ jobs:
           retention-days: 30
 
   wave5f-high-gain-diagnostic:
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'wave3a/pid-kernel' && github.event.pull_request.head.sha == '88207183647d5d77e07df34007300eb8c3051bf9'
+    needs: qualification-authorization
+    if: github.event_name == 'workflow_dispatch' && inputs.qualification_stage == 'runtime-reference'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -875,6 +977,7 @@ jobs:
           set -euo pipefail
           mkdir -p evidence/high-gain
           git rev-parse HEAD > evidence/high-gain/commit.txt
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           python -m venv .venv
           .venv/bin/python -m pip install --require-hashes --only-binary=:all: -r research/requirements.lock.txt
           PYTHONPATH=research .venv/bin/python research/generate_reference.py --high-gain-refinement --output evidence/high-gain/refinement.json
@@ -887,8 +990,8 @@ jobs:
           retention-days: 30
 
   wave5f-classical:
-    # Dedicated immutable qualification branch: do not launch another campaign on each development commit.
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'wave5f/classical-qualification'
+    needs: qualification-authorization
+    if: github.event_name == 'workflow_dispatch' && inputs.qualification_stage == 'classical-full'
     strategy:
       fail-fast: false
       max-parallel: 4
@@ -926,55 +1029,87 @@ jobs:
           cat > .qualification-build/run.mjs <<'JS'
           import fs from 'node:fs';
           import {gzipSync} from 'node:zlib';
+          import {execFileSync} from 'node:child_process';
           import {validateFixedDesign} from './src/control/fixedDesign.js';
-          import {cases,diagnostics} from './src/qualification/scenarios.js';
+          import {cases,diagnostics,classicalShard,PERIODS} from './src/qualification/scenarios.js';
           import {makeIdentity,runClassicalCase,runDiagnostic} from './src/qualification/classical.js';
-          import {classicalReport,determinate} from './src/qualification/report.js';
+          import {classicalReport,inspectShard} from './src/qualification/report.js';
           import {createHash} from 'node:crypto';
           const dir=process.env.BENCHMARK_DIR;
           fs.mkdirSync(dir+'/traces',{recursive:true});
-          const bytes=fs.readFileSync('models/fixed-minimax.json');
-          const admitted=validateFixedDesign(bytes);
+          const sha=b=>createHash('sha256').update(b).digest('hex');
+          const canonical=v=>JSON.stringify(v===null||typeof v!=='object'?v:Array.isArray(v)?v.map(x=>JSON.parse(canonical(x))):Object.fromEntries(Object.keys(v).sort().map(k=>[k,JSON.parse(canonical(v[k]))])));
+          const git=(...a)=>execFileSync('git',a,{maxBuffer:8*1024*1024});
+          const checkout=git('rev-parse','HEAD').toString().trim();
+          if(checkout!==process.env.GITHUB_SHA)throw Error('Checkout identity mismatch');
+          const bytes=fs.readFileSync('models/fixed-minimax.json'),admitted=validateFixedDesign(bytes);
           if(!admitted.ok)throw Error(admitted.detail);
-          const fixed=admitted.value,build=createHash('sha256').update(fs.readFileSync(dir+'/commit.txt')).digest('hex');
-          const artifactManifest=createHash('sha256').update(bytes).digest('hex');
-          const identity=makeIdentity(build,artifactManifest,fixed);
-          const all=cases(),mode=process.env.BENCHMARK_MODE??'smoke';
-          let plan,diag=[];
-          if(mode==='smoke'){
-            // Frozen first primary case at each period; no outcome-based selection.
-            plan=[5000,10000,25000,50000].map(t=>all.find(c=>c.tsUs===t&&c.dataset==='PRIMARY'));
-          }else if(mode==='diagnostics'){
-            plan=[];const d=diagnostics();if(!d.ok)throw Error(d.detail);diag=d.value;
-          }else{
-            const period=Number(process.env.PERIOD_US),shard=Number(process.env.SHARD);
-            if(![5000,10000,25000,50000].includes(period)||!Number.isInteger(shard)||shard<0||shard>=5)throw Error('Invalid registered shard');
-            plan=all.filter(c=>c.tsUs===period).slice(shard*99,(shard+1)*99);
-            if(plan.length!==99)throw Error('Wrong shard cardinality');
-          }
-          fs.writeFileSync(dir+'/plan.json',JSON.stringify({mode,identity,all,selected:plan,diagnostics:diag}));
+          const fixed=admitted.value,base=fs.readFileSync('docs/ADOPTED_BASELINE.json'),record=JSON.parse(base);
+          const excluded=new Set(['docs/ADOPTED_BASELINE.json','docs/BL_FILE_BUILD_MANIFEST.csv','docs/BL_MASTER_BUILD_CHECKLIST.md']);
+          const source=git('ls-files','-z').toString().split('\0').filter(Boolean).sort().filter(p=>!excluded.has(p)).map(path=>({path,sha256:sha(fs.readFileSync(path))}));
+          git('diff','--quiet','HEAD','--');
+          const artifactManifestSha256=sha(canonical({domain:'BL.PRIVATE.CLASSICAL_CANDIDATE.1',fixedDigest:sha(bytes),learned:null}));
+          const build=sha(canonical({domain:'BL.WAVE8.CANDIDATE.1',sourceTreeDigest:sha(canonical(source)),baselineManifestSha256:sha(base),dependencyLockDigest:sha(canonical({npm:sha(fs.readFileSync('package-lock.json')),python:sha(fs.readFileSync('research/requirements.lock.txt')),toolchain:record.toolchain})),artifactManifestSha256}));
+          const identity=makeIdentity(build,artifactManifestSha256,fixed);
+          if(checkout!==fs.readFileSync(dir+'/commit.txt','utf8').trim())throw Error('Wrong recorded checkout');
+          const all=cases(),mode=process.env.BENCHMARK_MODE;
+          let plan=[],diag=[],period=null,shard=null;
+          if(mode==='smoke')plan=PERIODS.map(t=>all.find(c=>c.tsUs===t&&c.dataset==='PRIMARY'));
+          else if(mode==='diagnostics'){const d=diagnostics();if(!d.ok)throw Error(d.detail);diag=d.value;}
+          else if(mode==='full'){period=Number(process.env.PERIOD_US);shard=Number(process.env.SHARD);plan=classicalShard(period,shard);}
+          else throw Error('Unknown qualification mode');
+          const binding={checkout,runId:process.env.GITHUB_RUN_ID,runAttempt:process.env.GITHUB_RUN_ATTEMPT,mode,period,shard};
+          fs.writeFileSync(dir+'/plan.json',JSON.stringify({binding,identity,all,selected:plan,diagnostics:diag}));
           fs.writeFileSync(dir+'/rows.jsonl','');
-          const rows=[];
+          const rows=[],traceDigests={};
           const sink=async(row,trace)=>{
             if(trace&&row.traceRef){
+              const h=trace.header,re=h.resolvedExperiment;
+              if(h.requestId!==row.caseId||h.requestHash!==row.requestHash||h.reproductionHash!==row.reproductionHash||re.engineBuildId!==identity.engineBuildId||re.artifactManifestSha256!==identity.artifactManifestSha256||trace.terminal.reason!==row.terminalReason||trace.terminal.tS!==row.tEndS||row.traceRef!=='traces/'+row.caseId+'-'+h.laneId+'.json.gz'||Object.hasOwn(traceDigests,row.traceRef))throw Error('Trace ownership mismatch');
               const wire={...trace,states:Array.from(trace.states),segments:Array.from(trace.segments),commandNumbers:Array.from(trace.commandNumbers),commandFlags:Array.from(trace.commandFlags)};
-              fs.writeFileSync(dir+'/'+row.traceRef,gzipSync(JSON.stringify(wire),{level:1}));
+              const compressed=gzipSync(JSON.stringify(wire),{level:1});
+              fs.writeFileSync(dir+'/'+row.traceRef,compressed,{flag:'wx'});
+              traceDigests[row.traceRef]=sha(compressed);
             }
             fs.appendFileSync(dir+'/rows.jsonl',JSON.stringify(row)+'\n');rows.push(row);
             console.log(JSON.stringify({caseId:row.caseId,source:row.sourceId,terminal:row.terminalReason,analysis:row.analysisStatus,diagnostic:row.diagnostic}));
           };
-          let stopped=false;process.on('SIGTERM',()=>{stopped=true;});const hooks={cancelled:()=>stopped};
+          let stopped=false,completed=false;
+          process.on('SIGTERM',()=>{stopped=true;});const hooks={cancelled:()=>stopped};
           try{
-           for(const c of plan){if(stopped)break;await runClassicalCase(c,identity,fixed,sink,hooks);}
-           for(const d of diag){if(stopped)break;await runDiagnostic(d,identity,fixed,sink,hooks);}
+            for(const c of plan){if(stopped)break;await runClassicalCase(c,identity,fixed,sink,hooks);}
+            for(const d of diag){if(stopped)break;await runDiagnostic(d,identity,fixed,sink,hooks);}
+            completed=!stopped;
           }finally{
-           const report=classicalReport(plan,rows.filter(r=>r.dataset==='PRIMARY'||r.dataset==='COVERAGE'),identity);
-           const diagnosticIssues=rows.filter(r=>r.dataset==='REFINEMENT'||r.dataset==='ANTI_WINDUP').filter(r=>r.preflight!=='ACCEPTED'||r.execution!=='TERMINATED'||r.analysisStatus!=='COMPLETE').map(r=>r.caseId+':'+r.sourceId);
-           fs.writeFileSync(dir+'/report.json',JSON.stringify({...report,selectedOnly:true,fullCampaignPass:false,diagnosticPlanned:diag.length,diagnosticActual:rows.length-report.actual,diagnosticIssues,stopped}));
+            const raw=fs.readFileSync(dir+'/rows.jsonl');
+            const envelope={schema:'BL.CLASSICAL.SHARD.1',binding,identity,rowsSha256:sha(raw),rowCount:rows.length,traceDigests,completed};
+            fs.writeFileSync(dir+'/shard.json',JSON.stringify(envelope,null,2));
+            const check=inspectShard(envelope,raw,binding,identity,plan,diag),issues=[...check.issues];
+            for(const [ref,digest] of Object.entries(traceDigests))if(sha(fs.readFileSync(dir+'/'+ref))!==digest)issues.push('Trace bytes mismatch '+ref);
+            const report=classicalReport(plan,rows.filter(r=>r.dataset==='PRIMARY'||r.dataset==='COVERAGE'),identity);
+            fs.writeFileSync(dir+'/report.json',JSON.stringify({...report,selectedOnly:true,fullCampaignPass:false,diagnosticPlanned:diag.length,diagnosticActual:rows.length-report.actual,shardIssues:issues,stopped}));
+            if(issues.length)process.exitCode=2;
           }
-          if(rows.length!==4*plan.length+diag.length||stopped||rows.some(r=>r.dataset==='PRIMARY'||r.dataset==='COVERAGE'?!determinate(r):r.execution!=='TERMINATED'||r.analysisStatus!=='COMPLETE'))process.exitCode=2;
           JS
           timeout --signal=TERM --kill-after=2m 200m node .qualification-build/run.mjs 2>&1 | tee "$BENCHMARK_DIR/run.txt"
+      - name: Independent nonlinear and observed-window metric parity for all registered rows
+        if: always()
+        run: |
+          set -euo pipefail
+          test -s evidence/classical/rows.jsonl
+          python -m venv .venv
+          .venv/bin/python -m pip install --require-hashes --only-binary=:all: -r research/requirements.lock.txt
+          .venv/bin/python -m pip check
+          PYTHONPATH=research .venv/bin/python research/reference_metrics.py --benchmark-rows evidence/classical/rows.jsonl --output evidence/classical/independent.jsonl
+      - name: Hash compact accounting evidence
+        if: always()
+        run: |
+          set -euo pipefail
+          mkdir -p evidence/classical
+          cd evidence/classical
+          for file in plan.json rows.jsonl report.json commit.txt shard.json independent.jsonl; do
+            if test -f "$file"; then sha256sum "$file"; fi
+          done > accounting.sha256
       - name: Preserve hashes and raw rows on failure
         if: always()
         run: |
@@ -986,12 +1121,15 @@ jobs:
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: balance-lab-classical-rows-${{ matrix.period }}-${{ matrix.shard }}-${{ github.run_id }}
+          name: balance-lab-qualification-rows-${{ matrix.period }}-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             evidence/classical/plan.json
             evidence/classical/rows.jsonl
             evidence/classical/report.json
             evidence/classical/commit.txt
+            evidence/classical/shard.json
+            evidence/classical/independent.jsonl
+            evidence/classical/accounting.sha256
           retention-days: 14
           if-no-files-found: error
       - name: Archive actual shard rows and traces
@@ -1003,7 +1141,8 @@ jobs:
           retention-days: 7
 
   wave5f-diagnostics:
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'wave5f/classical-qualification'
+    needs: qualification-authorization
+    if: github.event_name == 'workflow_dispatch' && inputs.qualification_stage == 'classical-full'
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     steps:
@@ -1014,6 +1153,10 @@ jobs:
         with:
           node-version: '22.23.5'
           package-manager-cache: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: '3.13.18'
+          check-latest: false
       - name: Execute all registered supplementary cases
         env:
           BENCHMARK_DIR: evidence/classical-diagnostics
@@ -1027,55 +1170,87 @@ jobs:
           cat > .qualification-build/run.mjs <<'JS'
           import fs from 'node:fs';
           import {gzipSync} from 'node:zlib';
+          import {execFileSync} from 'node:child_process';
           import {validateFixedDesign} from './src/control/fixedDesign.js';
-          import {cases,diagnostics} from './src/qualification/scenarios.js';
+          import {cases,diagnostics,classicalShard,PERIODS} from './src/qualification/scenarios.js';
           import {makeIdentity,runClassicalCase,runDiagnostic} from './src/qualification/classical.js';
-          import {classicalReport,determinate} from './src/qualification/report.js';
+          import {classicalReport,inspectShard} from './src/qualification/report.js';
           import {createHash} from 'node:crypto';
           const dir=process.env.BENCHMARK_DIR;
           fs.mkdirSync(dir+'/traces',{recursive:true});
-          const bytes=fs.readFileSync('models/fixed-minimax.json');
-          const admitted=validateFixedDesign(bytes);
+          const sha=b=>createHash('sha256').update(b).digest('hex');
+          const canonical=v=>JSON.stringify(v===null||typeof v!=='object'?v:Array.isArray(v)?v.map(x=>JSON.parse(canonical(x))):Object.fromEntries(Object.keys(v).sort().map(k=>[k,JSON.parse(canonical(v[k]))])));
+          const git=(...a)=>execFileSync('git',a,{maxBuffer:8*1024*1024});
+          const checkout=git('rev-parse','HEAD').toString().trim();
+          if(checkout!==process.env.GITHUB_SHA)throw Error('Checkout identity mismatch');
+          const bytes=fs.readFileSync('models/fixed-minimax.json'),admitted=validateFixedDesign(bytes);
           if(!admitted.ok)throw Error(admitted.detail);
-          const fixed=admitted.value,build=createHash('sha256').update(fs.readFileSync(dir+'/commit.txt')).digest('hex');
-          const artifactManifest=createHash('sha256').update(bytes).digest('hex');
-          const identity=makeIdentity(build,artifactManifest,fixed);
-          const all=cases(),mode=process.env.BENCHMARK_MODE??'smoke';
-          let plan,diag=[];
-          if(mode==='smoke'){
-            // Frozen first primary case at each period; no outcome-based selection.
-            plan=[5000,10000,25000,50000].map(t=>all.find(c=>c.tsUs===t&&c.dataset==='PRIMARY'));
-          }else if(mode==='diagnostics'){
-            plan=[];const d=diagnostics();if(!d.ok)throw Error(d.detail);diag=d.value;
-          }else{
-            const period=Number(process.env.PERIOD_US),shard=Number(process.env.SHARD);
-            if(![5000,10000,25000,50000].includes(period)||!Number.isInteger(shard)||shard<0||shard>=5)throw Error('Invalid registered shard');
-            plan=all.filter(c=>c.tsUs===period).slice(shard*99,(shard+1)*99);
-            if(plan.length!==99)throw Error('Wrong shard cardinality');
-          }
-          fs.writeFileSync(dir+'/plan.json',JSON.stringify({mode,identity,all,selected:plan,diagnostics:diag}));
+          const fixed=admitted.value,base=fs.readFileSync('docs/ADOPTED_BASELINE.json'),record=JSON.parse(base);
+          const excluded=new Set(['docs/ADOPTED_BASELINE.json','docs/BL_FILE_BUILD_MANIFEST.csv','docs/BL_MASTER_BUILD_CHECKLIST.md']);
+          const source=git('ls-files','-z').toString().split('\0').filter(Boolean).sort().filter(p=>!excluded.has(p)).map(path=>({path,sha256:sha(fs.readFileSync(path))}));
+          git('diff','--quiet','HEAD','--');
+          const artifactManifestSha256=sha(canonical({domain:'BL.PRIVATE.CLASSICAL_CANDIDATE.1',fixedDigest:sha(bytes),learned:null}));
+          const build=sha(canonical({domain:'BL.WAVE8.CANDIDATE.1',sourceTreeDigest:sha(canonical(source)),baselineManifestSha256:sha(base),dependencyLockDigest:sha(canonical({npm:sha(fs.readFileSync('package-lock.json')),python:sha(fs.readFileSync('research/requirements.lock.txt')),toolchain:record.toolchain})),artifactManifestSha256}));
+          const identity=makeIdentity(build,artifactManifestSha256,fixed);
+          if(checkout!==fs.readFileSync(dir+'/commit.txt','utf8').trim())throw Error('Wrong recorded checkout');
+          const all=cases(),mode=process.env.BENCHMARK_MODE;
+          let plan=[],diag=[],period=null,shard=null;
+          if(mode==='smoke')plan=PERIODS.map(t=>all.find(c=>c.tsUs===t&&c.dataset==='PRIMARY'));
+          else if(mode==='diagnostics'){const d=diagnostics();if(!d.ok)throw Error(d.detail);diag=d.value;}
+          else if(mode==='full'){period=Number(process.env.PERIOD_US);shard=Number(process.env.SHARD);plan=classicalShard(period,shard);}
+          else throw Error('Unknown qualification mode');
+          const binding={checkout,runId:process.env.GITHUB_RUN_ID,runAttempt:process.env.GITHUB_RUN_ATTEMPT,mode,period,shard};
+          fs.writeFileSync(dir+'/plan.json',JSON.stringify({binding,identity,all,selected:plan,diagnostics:diag}));
           fs.writeFileSync(dir+'/rows.jsonl','');
-          const rows=[];
+          const rows=[],traceDigests={};
           const sink=async(row,trace)=>{
             if(trace&&row.traceRef){
+              const h=trace.header,re=h.resolvedExperiment;
+              if(h.requestId!==row.caseId||h.requestHash!==row.requestHash||h.reproductionHash!==row.reproductionHash||re.engineBuildId!==identity.engineBuildId||re.artifactManifestSha256!==identity.artifactManifestSha256||trace.terminal.reason!==row.terminalReason||trace.terminal.tS!==row.tEndS||row.traceRef!=='traces/'+row.caseId+'-'+h.laneId+'.json.gz'||Object.hasOwn(traceDigests,row.traceRef))throw Error('Trace ownership mismatch');
               const wire={...trace,states:Array.from(trace.states),segments:Array.from(trace.segments),commandNumbers:Array.from(trace.commandNumbers),commandFlags:Array.from(trace.commandFlags)};
-              fs.writeFileSync(dir+'/'+row.traceRef,gzipSync(JSON.stringify(wire),{level:1}));
+              const compressed=gzipSync(JSON.stringify(wire),{level:1});
+              fs.writeFileSync(dir+'/'+row.traceRef,compressed,{flag:'wx'});
+              traceDigests[row.traceRef]=sha(compressed);
             }
             fs.appendFileSync(dir+'/rows.jsonl',JSON.stringify(row)+'\n');rows.push(row);
             console.log(JSON.stringify({caseId:row.caseId,source:row.sourceId,terminal:row.terminalReason,analysis:row.analysisStatus,diagnostic:row.diagnostic}));
           };
-          let stopped=false;process.on('SIGTERM',()=>{stopped=true;});const hooks={cancelled:()=>stopped};
+          let stopped=false,completed=false;
+          process.on('SIGTERM',()=>{stopped=true;});const hooks={cancelled:()=>stopped};
           try{
-           for(const c of plan){if(stopped)break;await runClassicalCase(c,identity,fixed,sink,hooks);}
-           for(const d of diag){if(stopped)break;await runDiagnostic(d,identity,fixed,sink,hooks);}
+            for(const c of plan){if(stopped)break;await runClassicalCase(c,identity,fixed,sink,hooks);}
+            for(const d of diag){if(stopped)break;await runDiagnostic(d,identity,fixed,sink,hooks);}
+            completed=!stopped;
           }finally{
-           const report=classicalReport(plan,rows.filter(r=>r.dataset==='PRIMARY'||r.dataset==='COVERAGE'),identity);
-           const diagnosticIssues=rows.filter(r=>r.dataset==='REFINEMENT'||r.dataset==='ANTI_WINDUP').filter(r=>r.preflight!=='ACCEPTED'||r.execution!=='TERMINATED'||r.analysisStatus!=='COMPLETE').map(r=>r.caseId+':'+r.sourceId);
-           fs.writeFileSync(dir+'/report.json',JSON.stringify({...report,selectedOnly:true,fullCampaignPass:false,diagnosticPlanned:diag.length,diagnosticActual:rows.length-report.actual,diagnosticIssues,stopped}));
+            const raw=fs.readFileSync(dir+'/rows.jsonl');
+            const envelope={schema:'BL.CLASSICAL.SHARD.1',binding,identity,rowsSha256:sha(raw),rowCount:rows.length,traceDigests,completed};
+            fs.writeFileSync(dir+'/shard.json',JSON.stringify(envelope,null,2));
+            const check=inspectShard(envelope,raw,binding,identity,plan,diag),issues=[...check.issues];
+            for(const [ref,digest] of Object.entries(traceDigests))if(sha(fs.readFileSync(dir+'/'+ref))!==digest)issues.push('Trace bytes mismatch '+ref);
+            const report=classicalReport(plan,rows.filter(r=>r.dataset==='PRIMARY'||r.dataset==='COVERAGE'),identity);
+            fs.writeFileSync(dir+'/report.json',JSON.stringify({...report,selectedOnly:true,fullCampaignPass:false,diagnosticPlanned:diag.length,diagnosticActual:rows.length-report.actual,shardIssues:issues,stopped}));
+            if(issues.length)process.exitCode=2;
           }
-          if(rows.length!==4*plan.length+diag.length||stopped||rows.some(r=>r.dataset==='PRIMARY'||r.dataset==='COVERAGE'?!determinate(r):r.execution!=='TERMINATED'||r.analysisStatus!=='COMPLETE'))process.exitCode=2;
           JS
           timeout --signal=TERM --kill-after=2m 150m node .qualification-build/run.mjs 2>&1 | tee "$BENCHMARK_DIR/run.txt"
+      - name: Independent nonlinear and observed-window metric parity for all registered rows
+        if: always()
+        run: |
+          set -euo pipefail
+          test -s evidence/classical-diagnostics/rows.jsonl
+          python -m venv .venv
+          .venv/bin/python -m pip install --require-hashes --only-binary=:all: -r research/requirements.lock.txt
+          .venv/bin/python -m pip check
+          PYTHONPATH=research .venv/bin/python research/reference_metrics.py --benchmark-rows evidence/classical-diagnostics/rows.jsonl --output evidence/classical-diagnostics/independent.jsonl
+      - name: Hash compact accounting evidence
+        if: always()
+        run: |
+          set -euo pipefail
+          mkdir -p evidence/classical-diagnostics
+          cd evidence/classical-diagnostics
+          for file in plan.json rows.jsonl report.json commit.txt shard.json independent.jsonl; do
+            if test -f "$file"; then sha256sum "$file"; fi
+          done > accounting.sha256
       - name: Hash supplementary evidence
         if: always()
         run: |
@@ -1083,6 +1258,21 @@ jobs:
           mkdir -p evidence/classical-diagnostics
           cd evidence/classical-diagnostics
           find . -type f ! -name evidence.sha256 -print0 | sort -z | xargs -0 sha256sum > evidence.sha256
+      - name: Archive supplementary compact accounting evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: balance-lab-qualification-rows-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            evidence/classical-diagnostics/plan.json
+            evidence/classical-diagnostics/rows.jsonl
+            evidence/classical-diagnostics/report.json
+            evidence/classical-diagnostics/commit.txt
+            evidence/classical-diagnostics/shard.json
+            evidence/classical-diagnostics/independent.jsonl
+            evidence/classical-diagnostics/accounting.sha256
+          if-no-files-found: error
+          retention-days: 14
       - name: Archive supplementary evidence
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
@@ -1092,8 +1282,8 @@ jobs:
           retention-days: 7
 
   wave5f-aggregate:
-    needs: [wave5f-classical, wave5f-diagnostics]
-    if: always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'wave5f/classical-qualification'
+    needs: [qualification-authorization, wave5f-classical, wave5f-diagnostics]
+    if: always() && github.event_name == 'workflow_dispatch' && inputs.qualification_stage == 'classical-full' && needs.qualification-authorization.result == 'success'
     permissions:
       contents: read
       actions: read
@@ -1107,10 +1297,11 @@ jobs:
         with:
           node-version: '22.23.5'
           package-manager-cache: false
-      - name: Aggregate raw registered rows, never promote an incomplete population
+      - name: Aggregate exact same-run shard archives and reject incomplete evidence
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
           MAIN_JOB_RESULT: ${{ needs.wave5f-classical.result }}
           DIAGNOSTIC_JOB_RESULT: ${{ needs.wave5f-diagnostics.result }}
         run: |
@@ -1118,31 +1309,74 @@ jobs:
           mkdir -p evidence/classical-aggregate/rows
           npm ci --ignore-scripts --strict-peer-deps --engine-strict --no-audit --no-fund
           ./node_modules/.bin/tsc --noEmit false --outDir .qualification-build
-          gh run download "$RUN_ID" --pattern "balance-lab-classical-rows-*-$RUN_ID" --dir evidence/classical-aggregate/rows || true
+          set +e
+          gh run download "$RUN_ID" --pattern "balance-lab-qualification-rows-*-$RUN_ID-$RUN_ATTEMPT" --dir evidence/classical-aggregate/rows > evidence/classical-aggregate/download.txt 2>&1
+          download=$?
+          set -e
+          printf '%s\n' "$download" > evidence/classical-aggregate/download-exit.txt
           git rev-parse HEAD > evidence/classical-aggregate/commit.txt
           cat > .qualification-build/aggregate.mjs <<'JS'
           import fs from 'node:fs';
           import {createHash} from 'node:crypto';
+          import {execFileSync} from 'node:child_process';
           import {validateFixedDesign} from './src/control/fixedDesign.js';
-          import {cases,PERIODS} from './src/qualification/scenarios.js';
+          import {cases,diagnostics,classicalShard,PERIODS} from './src/qualification/scenarios.js';
           import {makeIdentity} from './src/qualification/classical.js';
-          import {classicalReport} from './src/qualification/report.js';
-          const dir='evidence/classical-aggregate',artifact=fs.readFileSync('models/fixed-minimax.json');
-          const fixed=validateFixedDesign(artifact);if(!fixed.ok)throw Error(fixed.detail);
-          const identity=makeIdentity(createHash('sha256').update(fs.readFileSync(dir+'/commit.txt')).digest('hex'),createHash('sha256').update(artifact).digest('hex'),fixed.value);
-          const found=fs.readdirSync(dir+'/rows'),rows=[],issues=[];
-          const expected=PERIODS.flatMap(t=>[0,1,2,3,4].map(s=>'balance-lab-classical-rows-'+t+'-'+s+'-'+process.env.RUN_ID));
-          for(const name of expected){
-            if(!found.includes(name)){issues.push('Missing shard '+name);continue;}
-            const f=dir+'/rows/'+name+'/rows.jsonl';
-            if(!fs.existsSync(f)){issues.push('Missing rows '+name);continue;}
-            for(const line of fs.readFileSync(f,'utf8').split('\n').filter(Boolean))rows.push(JSON.parse(line));
+          import {classicalReport,inspectShard} from './src/qualification/report.js';
+          const dir='evidence/classical-aggregate';
+          const sha=b=>createHash('sha256').update(b).digest('hex');
+          const canonical=v=>JSON.stringify(v===null||typeof v!=='object'?v:Array.isArray(v)?v.map(x=>JSON.parse(canonical(x))):Object.fromEntries(Object.keys(v).sort().map(k=>[k,JSON.parse(canonical(v[k]))])));
+          const git=(...a)=>execFileSync('git',a,{maxBuffer:8*1024*1024});
+          const checkout=git('rev-parse','HEAD').toString().trim();
+          if(checkout!==process.env.GITHUB_SHA)throw Error('Checkout identity mismatch');
+          const bytes=fs.readFileSync('models/fixed-minimax.json'),admitted=validateFixedDesign(bytes);
+          if(!admitted.ok)throw Error(admitted.detail);
+          const fixed=admitted.value,base=fs.readFileSync('docs/ADOPTED_BASELINE.json'),record=JSON.parse(base);
+          const excluded=new Set(['docs/ADOPTED_BASELINE.json','docs/BL_FILE_BUILD_MANIFEST.csv','docs/BL_MASTER_BUILD_CHECKLIST.md']);
+          const source=git('ls-files','-z').toString().split('\0').filter(Boolean).sort().filter(p=>!excluded.has(p)).map(path=>({path,sha256:sha(fs.readFileSync(path))}));
+          git('diff','--quiet','HEAD','--');
+          const artifactManifestSha256=sha(canonical({domain:'BL.PRIVATE.CLASSICAL_CANDIDATE.1',fixedDigest:sha(bytes),learned:null}));
+          const build=sha(canonical({domain:'BL.WAVE8.CANDIDATE.1',sourceTreeDigest:sha(canonical(source)),baselineManifestSha256:sha(base),dependencyLockDigest:sha(canonical({npm:sha(fs.readFileSync('package-lock.json')),python:sha(fs.readFileSync('research/requirements.lock.txt')),toolchain:record.toolchain})),artifactManifestSha256}));
+          const identity=makeIdentity(build,artifactManifestSha256,fixed);
+          const runId=process.env.RUN_ID,runAttempt=process.env.RUN_ATTEMPT;
+          const diag=diagnostics();if(!diag.ok)throw Error(diag.detail);
+          const expected=[...PERIODS.flatMap(period=>[0,1,2,3,4].map(shard=>({name:'balance-lab-qualification-rows-'+period+'-'+shard+'-'+runId+'-'+runAttempt,binding:{checkout,runId,runAttempt,mode:'full',period,shard},plan:classicalShard(period,shard),diagnostics:[]}))),{name:'balance-lab-qualification-rows-diagnostics-'+runId+'-'+runAttempt,binding:{checkout,runId,runAttempt,mode:'diagnostics',period:null,shard:null},plan:[],diagnostics:diag.value}];
+          const found=fs.readdirSync(dir+'/rows'),rows=[],diagnosticRows=[],issues=[],independentIssues=[],shards=[];
+          if(fs.readFileSync(dir+'/download-exit.txt','utf8').trim()!=='0')issues.push('Artifact download failed');
+          let independentMain=0,independentDiagnostics=0;
+          for(const x of expected){
+            const row={name:x.name,expected:x.plan.length*4+x.diagnostics.length,actual:0,issues:[]};shards.push(row);
+            if(!found.includes(x.name)){issues.push('Missing shard '+x.name);row.issues.push('Missing archive');continue;}
+            try{
+              const prefix=dir+'/rows/'+x.name+'/',required=['plan.json','rows.jsonl','report.json','commit.txt','shard.json','independent.jsonl','accounting.sha256'];
+              const names=fs.readdirSync(prefix).sort();
+              if(JSON.stringify(names)!==JSON.stringify([...required].sort()))throw Error('Missing or extra accounting file');
+              const get=p=>{const s=fs.lstatSync(prefix+p);if(!s.isFile()||s.isSymbolicLink())throw Error('Invalid evidence file');return fs.readFileSync(prefix+p);};
+              const sums=required.filter(p=>p!=='accounting.sha256').map(p=>sha(get(p))+'  '+p+'\n').join('');
+              if(sums!==get('accounting.sha256').toString())throw Error('Accounting bytes digest mismatch');
+              if(get('commit.txt').toString().trim()!==checkout)throw Error('Shard checkout mismatch');
+              const envelope=JSON.parse(get('shard.json')),plan=JSON.parse(get('plan.json')),summary=JSON.parse(get('report.json'));
+              if(canonical(plan.binding)!==canonical(x.binding)||canonical(plan.identity)!==canonical(identity)||canonical(plan.all)!==canonical(cases())||canonical(plan.selected)!==canonical(x.plan)||canonical(plan.diagnostics)!==canonical(x.diagnostics))throw Error('Preregistered shard plan mismatch');
+              const result=inspectShard(envelope,get('rows.jsonl'),x.binding,identity,x.plan,x.diagnostics);
+              row.actual=result.rows.length;row.issues.push(...result.issues);
+              if(summary.stopped!==false||!Array.isArray(summary.shardIssues)||summary.shardIssues.length)row.issues.push('Shard reported a failure');
+              (x.binding.mode==='full'?rows:diagnosticRows).push(...result.rows);
+              const independent=get('independent.jsonl').toString('utf8');
+              if(!independent.endsWith('\n'))throw Error('Incomplete independent report');
+              const refs=independent.split('\n').filter(Boolean).map(l=>JSON.parse(l));
+              const keys=result.rows.map(r=>r.caseId+':'+r.sourceId+':'+r.attempt),seen=refs.map(r=>r.caseId+':'+r.sourceId+':'+r.attempt);
+              if(JSON.stringify(seen)!==JSON.stringify(keys)||new Set(seen).size!==seen.length||refs.some(r=>r.status!=='PASS'||r.reference?.trajectoryPass!==true||r.reference?.candidateDenseParity?.length!==21||r.reference.candidateDenseParity.some(m=>m.passed!==true)))independentIssues.push('Independent parity missing, mismatched or failed '+x.name);
+              else if(x.binding.mode==='full')independentMain+=refs.length;
+              else independentDiagnostics+=refs.length;
+            }catch(e){row.issues.push(e instanceof Error?e.message:String(e));}
+            if(row.issues.length)issues.push(...row.issues.map(e=>x.name+': '+e));
           }
-          for(const name of found)if(!expected.includes(name))issues.push('Unexpected shard '+name);
-          const report=classicalReport(cases(),rows,identity);
-          const fullCampaignPass=report.pass&&issues.length===0&&process.env.MAIN_JOB_RESULT==='success'&&process.env.DIAGNOSTIC_JOB_RESULT==='success';
-          fs.writeFileSync(dir+'/aggregate.json',JSON.stringify({...report,shardIssues:issues,diagnosticJob:process.env.DIAGNOSTIC_JOB_RESULT,fullCampaignPass,independentNonlinearFullPopulationVerified:false,priorWave4FailuresOpen:true,releaseAuthorized:false}));
-          if(!fullCampaignPass)process.exitCode=2;
+          for(const name of found)if(!expected.some(x=>x.name===name))issues.push('Unexpected shard '+name);
+          let report;
+          try{report=classicalReport(cases(),rows,identity);}catch(e){issues.push('Aggregate rejected malformed rows: '+String(e));report={planned:7920,actual:rows.length,pass:false};}
+          const registeredCampaignPass=report.pass&&issues.length===0&&independentIssues.length===0&&independentMain===7920&&independentDiagnostics===diag.value.length&&diagnosticRows.length===diag.value.length&&process.env.MAIN_JOB_RESULT==='success'&&process.env.DIAGNOSTIC_JOB_RESULT==='success';
+          fs.writeFileSync(dir+'/aggregate.json',JSON.stringify({...report,checkout,runId,runAttempt,shards,shardIssues:issues,independentIssues,diagnosticActual:diagnosticRows.length,diagnosticPlanned:diag.value.length,independentMain,independentDiagnostics,registeredCampaignPass,independentNonlinearObservedWindowVerified:independentMain===7920&&independentIssues.length===0,fullCampaignPass:false,fullWindowMetricAndTimingQualification:'NOT_ESTABLISHED',rawTraceArchiveVerification:'PRODUCER_CHECKS_ONLY',runtimeReferenceQualification:'SEPARATE_REQUIRED',priorWave4FailuresOpen:true,releaseAuthorized:false},null,2));
+          if(!registeredCampaignPass)process.exitCode=2;
           JS
           node .qualification-build/aggregate.mjs
       - name: Upload aggregate report and accounting rows

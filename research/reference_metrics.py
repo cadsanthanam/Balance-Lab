@@ -446,16 +446,32 @@ def nonlinear_reference(row, candidate_trace=None):
     return result
 
 def compare_benchmark_file(rows_path, output_path, limit=None):
-    import gzip
+    import gzip, hashlib, re
     rows=[json.loads(s) for s in rows_path.read_text().splitlines() if s]
+    envelope_path=rows_path.parent/"shard.json"
+    envelope=json.loads(envelope_path.read_bytes()) if envelope_path.is_file() else None
+    if envelope is not None and (envelope.get("schema")!="BL.CLASSICAL.SHARD.1" or envelope.get("rowsSha256")!=hashlib.sha256(rows_path.read_bytes()).hexdigest()):
+        raise ValueError("benchmark row bytes do not match shard envelope")
     # Fixed original row order, not selected by performance.
     selected=rows if limit is None else rows[:limit]
     results=[]
     for row in selected:
         record={"caseId":row["caseId"],"sourceId":row["sourceId"],"attempt":row["attempt"]}
         try:
-            if not row["traceRef"]:raise ValueError("no accepted trace")
-            with gzip.open(rows_path.parent/row["traceRef"],"rt") as f:trace=json.load(f)
+            ref=row["traceRef"]
+            if not isinstance(ref,str) or not re.fullmatch(r"traces/[A-Z0-9-]+-lane-[1-4]\.json\.gz",ref):
+                raise ValueError("missing or unsafe trace reference")
+            path=rows_path.parent/ref
+            if path.is_symlink() or not path.is_file():raise ValueError("invalid trace file")
+            if envelope is not None and envelope["traceDigests"].get(ref)!=hashlib.sha256(path.read_bytes()).hexdigest():
+                raise ValueError("trace bytes do not match shard envelope")
+            with gzip.open(path,"rt") as f:trace=json.load(f)
+            h=trace["header"];rexp=h["resolvedExperiment"]
+            if (h["requestId"]!=row["caseId"] or h["requestHash"]!=row["requestHash"] or h["reproductionHash"]!=row["reproductionHash"] or rexp["config"]!=row["config"] or rexp["engineBuildId"]!=row["identity"]["engineBuildId"] or rexp["artifactManifestSha256"]!=row["identity"]["artifactManifestSha256"] or trace["terminal"]["reason"]!=row["terminalReason"] or trace["terminal"]["tS"]!=row["tEndS"]):
+                raise ValueError("trace/row identity mismatch")
+            lanes=[v for v in rexp["resolvedLanes"] if v["laneId"]==h["laneId"]]
+            if len(lanes)!=1 or lanes[0]["gain"]!=row["gain"] or ref!="traces/"+row["caseId"]+"-"+h["laneId"]+".json.gz":
+                raise ValueError("trace/gain ownership mismatch")
             record["reference"]=nonlinear_reference(row,trace)
             record["status"]="PASS" if record["reference"]["trajectoryPass"] and all(x["passed"] for x in record["reference"]["candidateDenseParity"]) else "FAIL"
         except Exception as e:record.update(status="UNAVAILABLE",diagnostic=str(e))
