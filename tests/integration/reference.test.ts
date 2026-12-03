@@ -11,7 +11,7 @@ import {sampleAt,pageCommands} from '../../src/runtime/traceStore.js';
 
 type ReferenceCommand={tUs:number;raw:number;applied:number;integral:number;next:number;branch:string;clipped:boolean;atLimit:boolean};
 type ReferenceResult={reason:'HORIZON_REACHED'|'TILT_LIMIT';time:number;sign:number|null;state:number[];grid:number[][];commands:ReferenceCommand[]};
-type ReferenceCase={config:{physical:number[];tick:number;source:string;mode:string;gains:number[]};result:ReferenceResult|null;diagnostic?:string};
+type ReferenceCase={config:{physical:number[];tick:number;source:string;mode:string;gains:number[]};result:ReferenceResult|null;diagnostic?:string;referenceConvergence?:{converged:boolean;referenceSteps:number[];issues:string[]}};
 const oracle=fixture as {schema:string;scope:string;period?:number|null;cases:ReferenceCase[]};
 const HASH='2'.repeat(64);
 function get<T>(r:Result<T>):T{if(!r.ok)throw Error(r.detail);return r.value;}
@@ -60,7 +60,15 @@ describe('Independent scientific reference campaign',()=>{
    const observed=oracle.cases.map(c=>key(c.config.physical,c.config.tick,c.config.source,c.config.mode));
    expect(new Set(observed).size).toBe(observed.length);expect(observed).toEqual(expected);
   }
-  for(const c of oracle.cases)expect(c.result,c.diagnostic??'missing oracle result').not.toBeNull();
+  for(const c of oracle.cases){
+   if((oracle.scope==='full'||oracle.scope==='full-shard')&&(c.config.source==='manual-high'||c.result?.reason==='TILT_LIMIT')){
+    expect(c.referenceConvergence,'missing independent convergence evidence').toBeDefined();
+    expect(c.referenceConvergence?.referenceSteps).toEqual([.00025,.000125]);
+    expect(c.referenceConvergence?.converged,c.diagnostic??'independent convergence').toBe(true);
+    expect(c.referenceConvergence?.issues).toEqual([]);
+   }
+   expect(c.result,c.diagnostic??'missing oracle result').not.toBeNull();
+  }
  });
  const fixedPeriods=new Set<number>();
  for(const [i,c] of oracle.cases.entries()){
@@ -77,7 +85,7 @@ describe('Independent scientific reference campaign',()=>{
    for(const [j,v] of [g.kp,g.ki,g.kd].entries())expect(Math.abs(v-c.config.gains[j]!)).toBeLessThanOrEqual(Math.max(1e-7,1e-8*Math.abs(c.config.gains[j]!)));
   });
   for(const step of [1000,500,250] as const)it('trajectory '+i+' h='+step,async()=>{
-   if(!c.result)throw Error(c.diagnostic??'Missing independent oracle result');
+   if(!c.result||c.referenceConvergence?.converged===false)throw Error(c.diagnostic??'Missing or unconverged independent oracle result');
    const r=c.result,actual=await runLane(header(c,step,i));
    expect(actual.terminalReason,actual.executionDiagnostic??'terminal outcome').toBe(r.reason);
    const t=actual.trace;if(!t)throw Error(actual.executionDiagnostic??'Missing trace');

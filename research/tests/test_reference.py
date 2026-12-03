@@ -5,7 +5,7 @@ from scipy.integrate import solve_ivp, quad
 from reference_physics import Plant,disturbance
 from reference_control import design,continuous,spectra,minimax,pid,PERIODS,BASE
 from reference_runtime import simulate
-from generate_reference import cases
+from generate_reference import cases,compare_refinement
 
 @pytest.mark.parametrize('tick',PERIODS)
 @pytest.mark.parametrize('m,h',[(i/20,j/100) for i in range(17) for j in range(30,61,5)]+[(m,h) for m in (.1,.3,.5,.7) for h in (.375,.525)])
@@ -49,3 +49,42 @@ def test_campaign_count():
         assert sum(r[3]=='CONDITIONAL' and r[2] in ('nominal','minimax','scheduled') for r in shard)==27
         assert sum(r[3] in ('NONE','BACK_CALCULATION') for r in shard)==12
         assert sum(r[2] in ('manual-zero','manual-high') for r in shard)==4
+
+
+def refinement_fixture():
+    # Constructed comparison-only data, not an independent physical reference.
+    from copy import deepcopy
+    a={"reason":"HORIZON_REACHED","time":8.,"sign":None,"state":[0.,0.],
+       "grid":[[us/1e6,0.,0.] for us in range(0,8000001,1000)],
+       "commands":[dict(tUs=us,raw=0.,applied=0.,integral=0.,next=0.,branch="CONDITIONAL_INTEGRATE",clipped=False,atLimit=False) for us in range(0,8000000,50000)]}
+    return a,deepcopy(a)
+
+@pytest.mark.parametrize("defect",["missing-grid","duplicate-grid","missing-command","duplicate-command","state-error","raw-error","integral-error","branch-error","terminal-error"])
+def test_reference_convergence_refuses_incomplete_or_disagreeing_horizon(defect):
+    a,b=refinement_fixture()
+    if defect=="missing-grid":del b["grid"][4000]
+    elif defect=="duplicate-grid":b["grid"].insert(4000,b["grid"][4000][:])
+    elif defect=="missing-command":del b["commands"][80]
+    elif defect=="duplicate-command":b["commands"].insert(80,b["commands"][80].copy())
+    elif defect=="state-error":b["grid"][4000][1]=.001
+    elif defect=="raw-error":b["commands"][80].update(raw=.03,applied=.03)
+    elif defect=="integral-error":b["commands"][80]["integral"]=.003
+    elif defect=="branch-error":b["commands"][95]["branch"]="CONDITIONAL_HOLD"
+    else:b["sign"]=1
+    r=compare_refinement(a,b,50000,12.)
+    assert not r["converged"] and r["issues"]
+    if defect=="state-error":assert r["firstStateDisagreement"]["timeS"]==4.
+    if defect=="raw-error":assert r["firstCommandDisagreement"]["timeUs"]==4000000
+    if defect=="branch-error":assert r["firstBranchDisagreement"]["timeUs"]==4750000
+
+def test_reference_convergence_accepts_exact_complete_population():
+    a,b=refinement_fixture();r=compare_refinement(a,b,50000,12.)
+    assert r["converged"] and r["checked"]==8001 and r["commandsChecked"]==160
+    assert r["issues"]==[] and r["firstCommandDisagreement"] is None
+
+def test_reference_convergence_records_near_cap_branch_disagreement():
+    a,b=refinement_fixture()
+    a["commands"][0].update(raw=12.001,applied=12.,clipped=True,atLimit=True,branch="CONDITIONAL_HOLD")
+    b["commands"][0].update(raw=12.,applied=12.,clipped=False,atLimit=True)
+    r=compare_refinement(a,b,50000,12.)
+    assert r["converged"] and r["firstBranchDisagreement"]["withinFineCapTolerance"] is True

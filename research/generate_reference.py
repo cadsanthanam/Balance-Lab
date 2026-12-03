@@ -20,6 +20,83 @@ def cases(full):
         raise ArithmeticError("invalid preregistered reference population")
     return rows
 
+def compare_refinement(a,b,tick,cap):
+    """Compare two independent complete reference trajectories at the frozen tolerances.
+
+    Common grid and scheduled command populations are checked, not just the intersection.
+    Both inputs are preserved by the caller. A horizon outcome is not convergence.
+    """
+    import math
+    issues=[]; errors=[0.,0.,0.,0.,0.]
+    first_state=None;first_command=None;first_branch=None;branch_differences=[]
+    def fail(s):
+        if s not in issues:issues.append(s)
+    def index(rows,key,label):
+        out={};previous=None
+        for row in rows:
+            k=key(row)
+            if not math.isfinite(k) or (previous is not None and k<=previous):
+                fail(label+' nonmonotonic or duplicate key')
+            out[k]=row;previous=k
+        return out
+    def validate(r,label):
+        t=r["time"]
+        if not math.isfinite(t) or not 0<t<=8 or r["reason"] not in ("HORIZON_REACHED","TILT_LIMIT"):
+            raise ValueError("invalid reference terminal")
+        if r["reason"]=="HORIZON_REACHED" and (t!=8 or r["sign"] is not None):
+            fail(label+' invalid horizon')
+        if r["reason"]=="TILT_LIMIT" and r["sign"] not in (-1,1):
+            fail(label+' invalid event sign')
+        grid=index(r["grid"],lambda v:v[0],label+' grid')
+        commands=index(r["commands"],lambda v:v["tUs"],label+' commands')
+        required_grid={us/1e6 for us in range(0,8_000_001,1000) if us/1e6<=t}|{t}
+        required_commands={us for us in range(0,8_000_000,tick) if us/1e6<t}
+        if set(grid)!=required_grid:fail(label+' grid population mismatch')
+        if set(commands)!=required_commands:fail(label+' command population mismatch')
+        if any(len(v)!=3 or not all(math.isfinite(q) for q in v) for v in grid.values()):
+            raise ValueError("nonfinite or malformed reference state")
+        if len(r["state"])!=2 or not all(math.isfinite(x) for x in r["state"]):
+            raise ValueError("invalid terminal state")
+        if t not in grid or list(grid[t][1:])!=list(r["state"]):fail(label+' terminal state mismatch')
+        for v in commands.values():
+            if not all(math.isfinite(v[k]) for k in ("raw","applied","integral","next")):
+                raise ValueError("nonfinite reference command")
+            if v["applied"]!=min(cap,max(-cap,v["raw"])) or v["clipped"]!=(abs(v["raw"])>cap) or v["atLimit"]!=(abs(v["applied"])==cap):
+                fail(label+' inconsistent actuator command')
+        return grid,commands
+    ga,ca=validate(a,"coarse");gb,cb=validate(b,"fine")
+    end=min(a["time"],b["time"])
+    common={us/1e6 for us in range(0,8_000_001,1000) if us/1e6<=end}
+    if a["time"]==b["time"]:common.add(end)
+    common_commands={us for us in range(0,8_000_000,tick) if us/1e6<end}
+    checked=0;command_checked=0
+    for t in sorted(common):
+        if t not in ga or t not in gb:fail("missing common grid state");continue
+        x,y=ga[t],gb[t];theta=abs(x[1]-y[1]);omega=abs(x[2]-y[2])
+        errors[0]=max(errors[0],theta);errors[1]=max(errors[1],omega);checked+=1
+        if first_state is None and (theta>1e-4 or omega>1e-3):
+            first_state={"timeS":t,"thetaError":theta,"omegaError":omega,"coarse":x,"fine":y}
+    for t in sorted(common_commands):
+        if t not in ca or t not in cb:fail("missing common command");continue
+        x,y=ca[t],cb[t]
+        raw=abs(x["raw"]-y["raw"]);applied=abs(x["applied"]-y["applied"]);integral=abs(x["integral"]-y["integral"])
+        errors[2]=max(errors[2],raw);errors[3]=max(errors[3],integral);errors[4]=max(errors[4],applied);command_checked+=1
+        changed=x["branch"]!=y["branch"] or x["clipped"]!=y["clipped"]
+        # Fine reference is the comparison oracle. Record near-cap disagreements as well.
+        near_cap=abs(abs(y["raw"])-cap)<=.02
+        if changed:
+            branch={"timeUs":t,"coarse":x,"fine":y,"withinFineCapTolerance":near_cap}
+            branch_differences.append(branch)
+            if first_branch is None:first_branch=branch
+            if not near_cap:fail("branch or clipping disagreement outside cap tolerance")
+        if first_command is None and (raw>.02 or applied>.02 or integral>.002 or changed and not near_cap):
+            first_command={"timeUs":t,"coarse":x,"fine":y,"rawError":raw,"appliedError":applied,"integralError":integral}
+    if a["reason"]!=b["reason"] or a["sign"]!=b["sign"] or abs(a["time"]-b["time"])>1e-4:fail("terminal outcome disagreement")
+    for e,limit,label in zip(errors,(1e-4,1e-3,.02,.002,.02),("angle","angular velocity","raw torque","integral state","applied torque")):
+        if e>limit:fail(label+" tolerance exceeded")
+    if checked!=len(common) or command_checked!=len(common_commands) or checked<2:fail("incomplete common population")
+    return dict(checked=checked,expectedGrid=len(common),commandsChecked=command_checked,expectedCommands=len(common_commands),maxTheta=errors[0],maxOmega=errors[1],maxRaw=errors[2],maxIntegral=errors[3],maxApplied=errors[4],firstStateDisagreement=first_state,firstCommandDisagreement=first_command,firstBranchDisagreement=first_branch,branchDisagreements=branch_differences,issues=issues,converged=not issues)
+
 def generate(full=False, period=None, dense_smoke=False):
     if period is not None and (not full or period not in PERIODS):
         raise ValueError("period sharding requires a supported full-campaign period")
@@ -41,13 +118,22 @@ def generate(full=False, period=None, dense_smoke=False):
         config=dict(physical=physical,tick=tick,source=source,mode=mode,gains=g)
         try:
             result,_=simulate(p,g,tick,angle*np.pi/180,d,cap,mode)
-            if result['reason']=='TILT_LIMIT':
+            convergence=None
+            # Refine all registered manual-high configurations, including horizon survivors.
+            # Preserve the existing event refinement for every threshold outcome.
+            if result['reason']=='TILT_LIMIT' or source=='manual-high':
                 finer,_=simulate(p,g,tick,angle*np.pi/180,d,cap,mode,max_step=.000125)
-                if finer['reason']!=result['reason'] or finer['sign']!=result['sign'] or abs(finer['time']-result['time'])>1e-4: raise ArithmeticError('oracle refinement disagreement')
+                convergence=compare_refinement(result,finer,tick,cap)
+                convergence["referenceSteps"]=[.00025,.000125]
+                if not convergence["converged"]:
+                    out.append(dict(config=config,result=None,diagnostic="oracle refinement disagreement",referenceConvergence=convergence,coarse=result,fine=finer))
+                    continue
             if not full and not dense_smoke:
                 result['grid']=[result['grid'][0],result['grid'][len(result['grid'])//2],result['grid'][-1]]
                 result['commands']=[result['commands'][0],result['commands'][-1]]
-            out.append(dict(config=config,result=result))
+            row=dict(config=config,result=result)
+            if convergence is not None:row['referenceConvergence']=convergence
+            out.append(row)
         except ArithmeticError as exc:out.append(dict(config=config,diagnostic=str(exc),result=None))
     return dict(schema='BL.REFERENCE.CANDIDATE.1',scope='full-shard' if period is not None else 'full' if full else 'dense-smoke' if dense_smoke else 'smoke',period=period,python=platform.python_version(),numpy=np.__version__,scipy=scipy.__version__,sourceHashes=source_hashes,cases=out)
 
@@ -62,21 +148,9 @@ def high_gain_refinement():
         p=Plant(.55,.6);g=[80.,120.,20.];tick=50000;theta=sign*8*np.pi/180;d=sign*1.5
         a,_=simulate(p,g,tick,theta,d,12.,max_step=.00025)
         b,_=simulate(p,g,tick,theta,d,12.,max_step=.000125)
-        common={v[0]:v[1:] for v in b["grid"]};errors=[0.,0.];checked=0
-        for t,x,y in a["grid"]:
-            if t not in common:continue
-            errors=[max(errors[0],abs(x-common[t][0])),max(errors[1],abs(y-common[t][1]))];checked+=1
-        commands={v["tUs"]:v for v in b["commands"]};first=None;max_raw=0.;max_integral=0.
-        for x in a["commands"]:
-            y=commands.get(x["tUs"])
-            if y is None:continue
-            raw=abs(x["raw"]-y["raw"]);integral=abs(x["integral"]-y["integral"])
-            max_raw=max(max_raw,raw);max_integral=max(max_integral,integral)
-            if first is None and (raw>.02 or integral>.002 or x["branch"]!=y["branch"]):
-                first={"timeUs":x["tUs"],"coarse":x,"fine":y}
-        passed=a["reason"]==b["reason"] and a["sign"]==b["sign"] and abs(a["time"]-b["time"])<=1e-4 and errors[0]<=1e-4 and errors[1]<=1e-3 and max_raw<=.02 and max_integral<=.002
-        rows.append(dict(sign=sign,physical=[.55,.6,sign*8,d,12],tick=tick,gains=g,referenceSteps=[.00025,.000125],coarse=a,fine=b,checked=checked,maxTheta=errors[0],maxOmega=errors[1],maxRaw=max_raw,maxIntegral=max_integral,firstCommandDisagreement=first,localRho=float(max(abs(spectra(p,tick,g)[1]))),converged=passed))
-    return dict(schema="BL.REFERENCE.REFINEMENT.CANDIDATE.1",python=platform.python_version(),scipy=scipy.__version__,numpy=np.__version__,rows=rows,passAll=all(r["converged"] for r in rows))
+        comparison=compare_refinement(a,b,tick,12.)
+        rows.append(dict(sign=sign,physical=[.55,.6,sign*8,d,12],tick=tick,gains=g,referenceSteps=[.00025,.000125],coarse=a,fine=b,localRho=float(max(abs(spectra(p,tick,g)[1]))),**comparison))
+    return dict(schema="BL.REFERENCE.REFINEMENT.CANDIDATE.1",python=platform.python_version(),scipy=scipy.__version__,numpy=np.__version__,sourceHashes={name:hashlib.sha256((Path(__file__).resolve().parent/name).read_bytes()).hexdigest() for name in ("reference_physics.py","reference_control.py","reference_runtime.py","generate_reference.py")},rows=rows,passAll=len(rows)==2 and all(r["converged"] for r in rows))
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser();parser.add_argument('--full',action='store_true');parser.add_argument('--period',type=int,choices=PERIODS);parser.add_argument('--dense-smoke',action='store_true');parser.add_argument('--high-gain-refinement',action='store_true');parser.add_argument('--output',type=Path,required=True);args=parser.parse_args()

@@ -1002,8 +1002,9 @@ jobs:
           retention-days: 30
 
   wave5f-high-gain-diagnostic:
+    # Mandatory forensic regression on trusted private development PRs; no full campaign on PR.
     needs: qualification-authorization
-    if: github.event_name == 'workflow_dispatch' && inputs.qualification_stage == 'runtime-reference'
+    if: always() && github.event.repository.private && ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'wave3a/pid-kernel') || (github.event_name == 'workflow_dispatch' && inputs.qualification_stage == 'runtime-reference' && needs.qualification-authorization.result == 'success'))
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -1023,6 +1024,13 @@ jobs:
           python -m venv .venv
           .venv/bin/python -m pip install --require-hashes --only-binary=:all: -r research/requirements.lock.txt
           PYTHONPATH=research .venv/bin/python research/generate_reference.py --high-gain-refinement --output evidence/high-gain/refinement.json
+      - name: Hash actual high-gain evidence including scientific failure
+        if: always()
+        run: |
+          set -euo pipefail
+          mkdir -p evidence/high-gain
+          cd evidence/high-gain
+          find . -maxdepth 1 -type f ! -name evidence.sha256 -print0 | sort -z | xargs -0 -r sha256sum > evidence.sha256
       - name: Upload unresolved diagnostic regardless of outcome
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
