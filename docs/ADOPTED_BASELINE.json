@@ -1,0 +1,96 @@
+{
+  "schemaId": "BL.BASELINE.1",
+  "schemaVersion": "1.0.0",
+  "profile": "PHASE_1_FDP",
+  "owners": [
+    {
+      "path": "docs/ssot/BL_SSOT_00_MASTER_GOVERNANCE.md",
+      "version": "0.9.0",
+      "sha256": "c2d4774c2d246a2034c0d1de2854cf6a6a2d136f0a8654296bfdbcc824175382"
+    },
+    {
+      "path": "docs/ssot/BL_SSOT_01_PHYSICAL_SYSTEM.md",
+      "version": "0.7.0",
+      "sha256": "10d3c0fa2adcef1b422055bce8acd1a73e97c9a22e797c80e08cca5b6c367706"
+    },
+    {
+      "path": "docs/ssot/BL_SSOT_02_PID_CLASSICAL_CONTROL.md",
+      "version": "0.7.0",
+      "sha256": "4b65eabcd6b9343108b555377e0ac4b741ed51b9dcad565e97570ef8c34112ab"
+    },
+    {
+      "path": "docs/ssot/BL_SSOT_03_SIMULATION_RUNTIME.md",
+      "version": "0.7.0",
+      "sha256": "cc331245e940c17b6462317831fa2a7c7fd6ade1edaf3c1ff83ce5c4b3b31958"
+    },
+    {
+      "path": "docs/ssot/BL_SSOT_04_EXPERIMENTS_EVIDENCE.md",
+      "version": "0.7.0",
+      "sha256": "9dc3205f011e6e8eb5c2a870be36484011408d4647a076e34929c7a024a853c6"
+    },
+    {
+      "path": "docs/ssot/BL_SSOT_05_AI_LEARNING_CONTROL.md",
+      "version": "0.7.0",
+      "sha256": "f062b3d21de81da40495f81bea4c440f74e53e3a92da3490162036b248bdd16e"
+    },
+    {
+      "path": "docs/ssot/BL_SSOT_06_GUI_UX_PEDAGOGY.md",
+      "version": "0.7.0",
+      "sha256": "270bcd763c392b8f8fd0376bdc4c81287ac0e27e6076292e608300540de5181f"
+    },
+    {
+      "path": "docs/ssot/BL_SSOT_07_ARCHITECTURE_RELEASE.md",
+      "version": "0.8.0",
+      "sha256": "d30d694ec522f6d1bf4302b5a0ea7c7c1e7c2b70142bc9700c29650c39e4a82d"
+    }
+  ],
+  "planning": [
+    {
+      "path": "docs/BL_MASTER_BUILD_CHECKLIST.md",
+      "version": "0.11.0",
+      "sha256": "b7fd6d3a3f66515accc89f476a8f16b9f61b2de7f5dd6d0533534c9f77b4358e"
+    },
+    {
+      "path": "docs/BL_FILE_BUILD_MANIFEST.csv",
+      "version": "v0.10 routed inventory",
+      "sha256": "2089be88e97d1261e7158c908c05f8641236f8ec9b69fb016ca013ba1f8be2d9"
+    }
+  ],
+  "snapshot": {
+    "archiveSha256": "c6160e1d62d66612216b472d52880fdbb8bfb4928d0c505db82e3f6a48127c7f",
+    "commitSha": "f29b10f641c67ed33adbe8bc722a0dd9a86a9872"
+  },
+  "toolchain": {
+    "nodeVersion": "22.23.5",
+    "npmVersion": "10.9.9",
+    "pythonVersion": "3.13.18",
+    "npmLockSha256": "10e48706920ed26faf04306227af9be6e763a2bece2f28a828202b77fd9eadd6",
+    "pythonLockSha256": "bd9da881b64c423b959344210ee3be859359b1f2a52d72600097519c5415a0ef",
+    "actionPins": [
+      {
+        "name": "actions/checkout",
+        "commitSha": "3d3c42e5aac5ba805825da76410c181273ba90b1"
+      },
+      {
+        "name": "actions/setup-node",
+        "commitSha": "249970729cb0ef3589644e2896645e5dc5ba9c38"
+      },
+      {
+        "name": "actions/setup-python",
+        "commitSha": "a309ff8b426b58ec0e2a45f0f869d46889d02405"
+      },
+      {
+        "name": "actions/upload-artifact",
+        "commitSha": "043fb46d1a93c77aae656e7c1c64a875d1fc6a0a"
+      }
+    ],
+    "environmentDigest": "9e28896f53460b74c51c1d486d6642ba1786293c32723b1e996179e538931adc"
+  },
+  "approval": {
+    "decisionId": "BL-W2-SCOPED-20261129-01",
+    "actor": "Product owner (cadsanthanam), explicit ChatGPT authorization",
+    "approvedAtUtc": "2026-11-29T06:56:33Z",
+    "scope": "OWNER AUTHORIZATION (verbatim): Authorize a narrowly scoped governance revision permitting Wave 1 core foundation implementation from the exact v0.11 candidate. Retain all 145 engineering requirements, 144 acceptance tests and all scientific and release thresholds. Keep unresolved implementation-dependent obligations explicitly BLOCKED until their assigned waves. Preserve private repository visibility and proprietary source rights, existing device requirements and manual qualification obligations. Record the exact authorization and proceed with actual Wave 1 code and executable GitHub CI tests.\nOPERATIVE GOVERNANCE AMENDMENT W1-ONLY: This owner-approved record, read together with the exact frozen v0.11 owners and planning snapshot, supersedes only the pre-code timing clauses in 00 §12.2 (G0-c/d/e/f/h/i as applicable), 07 §§13.2/19.3/19.5 and checklist §3/4 to permit implementation and testing of the 21 Wave 1 paths while G0 remains OPEN. ImplementationAuthorized=true means WAVE 1 ONLY; it does not mean full G0 PASS or authorize Wave 2, publication, deployment, fit or locked AI testing. G0-h/i record limited adoption and start permission, not full closure. No requirements, tests, numerical limits or release obligations are removed. G0-c full nested trace/result/worker and report semantics: BLOCKED until relevant Waves 4/5/6/7; G0-d full exceptional root continuation and event/aggregate paths: BLOCKED until Waves 4/5; G0-e remaining atomic subcases/imports: BLOCKED until relevant implementation and tests; G0-f remaining supply-chain notices/release bundle review: BLOCKED pending review, not waived. Resolve any ambiguity that affects a Wave 1 file before qualifying it. Preserve private proprietary source (third-party rights unaffected), existing devices and manual acceptance. Other production acceptance is NOT_RUN. No further wave until separate owner authorization and applicable blockers resolved. Parent ten files are unchanged; this is a narrowly scoped additive governance revision, not a claim that original G0 closure happened.\n\nHISTORICAL W1 DECISION: BL-W1-SCOPED-20261129-01; exact prior record at commit 9bf3afc0ade91d44c7fd252862837886b6524ff5, SHA-256 08d5c6abc3072f2ca7c0bfc88cab317f7533a286bfb8c7b509e0e481d1f61979.\nCURRENT OWNER AUTHORIZATION (verbatim): proceed with wave 2\nOPERATIVE W2-ONLY EXTENSION: authorized implementation scope is Waves 1 and 2 through the five planned F031–F035 paths, based on actual successful Wave 1 candidate 0356363cca1294dde238bace613af3e7bde68370 and CI run 46235332452. The earlier Wave 1-only scope is historical; this extension permits only Wave 2 physical implementation, necessary surgical foundation repairs and its tests/CI. No Wave 3 or later, full G0 closure, publication, deployment, training or locked test authorization. All 145 requirements and 144 test definitions and every scientific/release threshold preserved. Private repository, proprietary rights subject to third-party obligations, existing devices/manual requirements unchanged. PHY-T15/T16 integrated runtime and PHY-T17 browser geometry remain BLOCKED until their assigned waves. PHY-T12/T13/T18 dependent subcases remain BLOCKED until runtime, evidence, feature and application validation exist. All previous G0 blockers remain unless actual evidence closes them. License notices and unsupported ESLint review remain outstanding. G0 OPEN. No owner SSOT or frozen inventory changes."
+  },
+  "implementationAuthorized": true
+}

@@ -1,0 +1,1533 @@
+name: Balance Lab Wave 2 physical qualification
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened]
+  workflow_dispatch:
+    inputs:
+      qualification_stage:
+        description: Private campaign scope (legacy Wave 2 is default)
+        type: choice
+        required: true
+        default: wave2
+        options:
+          - wave2
+          - runtime-reference
+          - classical-full
+      candidate_sha:
+        description: Exact immutable candidate commit for nonlegacy campaign
+        type: string
+        required: false
+      decision:
+        description: Owner authorization record and reason for nonlegacy campaign
+        type: string
+        required: false
+permissions:
+  contents: read
+jobs:
+  wave2:
+    if: (github.event_name == 'workflow_dispatch' && inputs.qualification_stage == 'wave2') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'wave2/physical-system')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22.23.5'
+          package-manager-cache: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: '3.13.18'
+          check-latest: false
+      - name: Verify exact scoped adoption and locked inputs
+        run: |
+          set -euo pipefail
+          mkdir -p evidence/wave2
+          test "$(npm --version)" = 10.9.9
+          test "$(python -c 'import platform; print(platform.python_version())')" = 3.13.18
+          node scripts/verifyManifest.mjs --stage 2 --preinstall | tee evidence/wave2/baseline.json
+      - name: Current registry audits (fail closed)
+        run: |
+          set -euo pipefail
+          npm audit --package-lock-only --json --audit-level=low > evidence/wave2/npm-audit.json
+          node -e "const a=require('./evidence/wave2/npm-audit.json');if(a.metadata?.vulnerabilities?.total!==0)process.exit(1)"
+          python - <<'PY'
+          import json, pathlib, urllib.request
+          rows=[line.split()[0].split('==') for line in pathlib.Path('research/requirements.lock.txt').read_text().splitlines() if line]
+          request=urllib.request.Request('https://api.osv.dev/v1/querybatch',data=json.dumps({'queries':[{'package':{'ecosystem':'PyPI','name':n},'version':v} for n,v in rows]}).encode(),headers={'Content-Type':'application/json'})
+          with urllib.request.urlopen(request,timeout=60) as r: result=json.load(r)
+          pathlib.Path('evidence/wave2/python-osv.json').write_text(json.dumps(result))
+          assert isinstance(result.get('results'),list) and len(result['results'])==len(rows)
+          assert all(isinstance(r,dict) and set(r)<= {'vulns'} and not r.get('vulns') for r in result['results'])
+          PY
+      - name: Clean install exact npm and Python locks
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts --strict-peer-deps --engine-strict --no-audit --no-fund
+          npm ls --all --json > evidence/wave2/npm-tree.json
+          npm sbom --sbom-format=cyclonedx > evidence/wave2/npm-sbom.json
+          python -m venv .venv
+          .venv/bin/python -m pip install --require-hashes --only-binary=:all: -r research/requirements.lock.txt
+          .venv/bin/python -m pip check | tee evidence/wave2/pip-check.txt
+          .venv/bin/python -m pip inspect --local > evidence/wave2/pip-inspect.json
+          .venv/bin/python -c 'import numpy, scipy, sklearn, sympy, pytest; from scipy.linalg import expm; import numpy as np; assert np.allclose(expm(np.zeros((2,2))), np.eye(2))' 
+      - name: Actual typecheck, lint and source inventory/import graph
+        run: |
+          set -euo pipefail
+          npm run typecheck | tee evidence/wave2/typecheck.txt
+          npm run lint | tee evidence/wave2/lint.txt
+          node scripts/verifyManifest.mjs --stage 2 --negative-fixtures | tee evidence/wave2/manifest.json
+      - name: Execute core regression and physical fixtures
+        run: |
+          set -euo pipefail
+          npm test -- --reporter=verbose | tee evidence/wave2/core-tests.txt
+      - name: Prove failure propagation and release refusal
+        run: |
+          set -euo pipefail
+          trap 'rm -f tests/unit/wave2-deliberate-failure.test.ts' EXIT
+          printf "import {test,expect} from 'vitest'; test('BL-W2-FAILURE-SENTINEL',()=>expect(1).toBe(2));\n" > tests/unit/wave2-deliberate-failure.test.ts
+          set +e
+          npm test -- tests/unit/wave2-deliberate-failure.test.ts > evidence/wave2/intentional-failure.txt 2>&1
+          code=$?
+          node scripts/verifyManifest.mjs --stage release > evidence/wave2/release-refusal.txt 2>&1
+          release=$?
+          set -e
+          test "$code" = 1
+          grep -q 'BL-W2-FAILURE-SENTINEL' evidence/wave2/intentional-failure.txt
+          test "$release" != 0
+          grep -q 'Public build prohibited' evidence/wave2/release-refusal.txt
+      - name: Preserve cumulative candidate and evidence identities
+        if: always()
+        run: |
+          set -euo pipefail
+          mkdir -p evidence/wave2
+          git archive --format=zip --output=evidence/wave2/Balance-Lab-Wave2-candidate.zip HEAD
+          cd evidence/wave2
+          sha256sum Balance-Lab-Wave2-candidate.zip > Balance-Lab-Wave2-candidate.zip.sha256
+          find . -type f ! -name evidence.sha256 -print0 | sort -z | xargs -0 sha256sum > evidence.sha256
+      - name: Upload actual CI evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: balance-lab-wave2-${{ github.run_id }}-${{ github.run_attempt }}
+          path: evidence/wave2/
+          if-no-files-found: error
+          retention-days: 30
+
+  wave4-candidate:
+    # Diagnostic qualification only. Does not extend the historical W2 gate or authorize release.
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'wave3a/pid-kernel'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22.23.5'
+          package-manager-cache: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: '3.13.18'
+          check-latest: false
+      - name: Verify frozen owners, locked inputs and explicit candidate scope
+        run: |
+          set -euo pipefail
+          mkdir -p evidence/wave4
+          git rev-parse HEAD > evidence/wave4/commit.txt
+          node --version > evidence/wave4/node.txt
+          npm --version > evidence/wave4/npm.txt
+          python --version > evidence/wave4/python.txt
+          test "$(npm --version)" = 10.9.9
+          python - <<'PY'
+          import hashlib,json,pathlib,subprocess
+          baseline='460eecac567b12cb5bd76448bf527a1b1c4ba9bf'
+          record=pathlib.Path('docs/ADOPTED_BASELINE.json')
+          assert record.read_bytes()==subprocess.check_output(['git','show',baseline+':'+str(record)])
+          r=json.loads(record.read_bytes())
+          for item in r['owners']:
+              assert hashlib.sha256(pathlib.Path(item['path']).read_bytes()).hexdigest()==item['sha256']
+          for name,key in [('package-lock.json','npmLockSha256'),('research/requirements.lock.txt','pythonLockSha256')]:
+              assert hashlib.sha256(pathlib.Path(name).read_bytes()).hexdigest()==r['toolchain'][key]
+          import csv
+          manifest=list(csv.DictReader(pathlib.Path('docs/BL_FILE_BUILD_MANIFEST.csv').open()))
+          wave5a={'src/experiments/presets.ts','src/experiments/config.ts','src/analysis/windows.ts','src/analysis/quadrature.ts','src/analysis/timing.ts','src/analysis/metrics.ts','src/analysis/comparison.ts','src/evidence/csv.ts','src/evidence/schema.ts','src/evidence/package.ts','tests/unit/evidence.test.ts','tests/unit/experiments.test.ts','tests/unit/metrics.test.ts','research/reference_metrics.py','research/tests/test_metrics.py','src/qualification/scenarios.ts','src/qualification/classical.ts','src/qualification/report.ts','tests/integration/classical.test.ts'}
+          assert wave5a <= {x['path'] for x in manifest if int(x['wave'])==5}
+          wave6a={'research/dataset.py','src/ai/features.ts','research/tests/test_learning.py','tests/unit/ai.test.ts','research/train_model.py','src/ai/artifact.ts','src/ai/inference.ts','src/ai/gainResolver.ts','research/qualify_model.py','.github/workflows/qualify.yml','src/qualification/ai.ts','tests/integration/aiQualification.test.ts'}
+          assert wave6a <= {x['path'] for x in manifest if int(x['wave'])==6}
+          wave7a={'src/experiments/assemble.ts','src/workers/protocol.ts','tests/integration/worker.test.ts','src/workers/engine.worker.ts','src/app/workerClient.ts','src/app/session.ts','src/app/replay.ts','src/app/viewQueries.ts','tests/unit/session.test.ts'}
+          assert wave7a <= {x['path'] for x in manifest if int(x['wave'])==7}
+          wave8a={'index.html','src/styles/tokens.css','src/styles/app.css','src/ui/Shell.tsx','src/ui/Status.tsx','src/content/lessons.ts','src/ui/ConfigFields.tsx'}
+          assert wave8a <= {x['path'] for x in manifest if int(x['wave'])==8}
+          wave8b={'src/ui/LaneSettings.tsx','src/ui/Pendulum.tsx','src/ui/ReplayControls.tsx','src/ui/Plots.tsx','src/ui/PolePlot.tsx','src/ui/DataTable.tsx','tests/unit/viewQueries.test.ts'}
+          assert wave8b <= {x['path'] for x in manifest if int(x['wave'])==8}
+          wave8c={'src/ui/Results.tsx','src/ui/ModelCard.tsx','src/ui/EvidenceActions.tsx','src/views/Experiment.tsx','src/views/Controller.tsx','src/views/Analysis.tsx','src/views/Theory.tsx'}
+          assert wave8c <= {x['path'] for x in manifest if int(x['wave'])==8}
+          wave8d={'src/main.tsx','src/app/App.tsx','playwright.config.ts','tests/e2e/lab.spec.ts','tests/e2e/accessibility.spec.ts'}
+          assert wave8a | wave8b | wave8c | wave8d == {x['path'] for x in manifest if int(x['wave'])==8}
+          wave9a={'scripts/buildOffline.mjs','tests/e2e/offline.spec.ts','scripts/verifyRelease.mjs','scripts/smokePublic.mjs','tests/e2e/deployment.spec.ts','.github/workflows/pages.yml','README.md','SECURITY.md','THIRD_PARTY_NOTICES.txt'}
+          assert wave9a <= {x['path'] for x in manifest if int(x['wave'])==9}
+          expected={x['path'] for x in manifest if int(x['wave'])<=4} | wave5a | wave6a | wave7a | wave8a | wave8b | wave8c | wave8d | wave9a
+          actual=set(subprocess.check_output(['git','ls-files','-z']).decode().strip('\x00').split('\x00'))
+          missing=expected-actual
+          assert not actual-expected, sorted(actual-expected)
+          assert not missing,sorted(missing)
+          pathlib.Path('evidence/wave4/scope.json').write_text(json.dumps({'candidateOnly':True,'scope':'Wave 4 + Wave 5 + explicit Wave 6A–6E and Wave 7A–7C and Wave 8A–8F-R3 and private Wave 9A–9C-C paths','gates':'OPEN','missing':sorted(missing),'tracked':len(actual)}))
+          PY
+      - name: Locked JavaScript installation
+        id: jsinstall
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts --strict-peer-deps --engine-strict --no-audit --no-fund 2>&1 | tee evidence/wave4/npm-ci.txt
+      - name: Typecheck cumulative source
+        if: always() && steps.jsinstall.outcome == 'success'
+        run: |
+          set -euo pipefail
+          npm run typecheck 2>&1 | tee evidence/wave4/typecheck.txt
+      - name: Lint cumulative source
+        if: always() && steps.jsinstall.outcome == 'success'
+        run: |
+          set -euo pipefail
+          npm run lint 2>&1 | tee evidence/wave4/lint.txt
+      - name: Execute cumulative tests including independent smoke parity
+        if: always() && steps.jsinstall.outcome == 'success'
+        run: |
+          set -euo pipefail
+          npm test -- --reporter=verbose 2>&1 | tee evidence/wave4/typescript-tests.txt
+      - name: Paired Wave 9B-D2A source benchmark and exact scientific parity
+        if: always() && steps.jsinstall.outcome == 'success'
+        run: |
+          set -euo pipefail
+          baseline=9d0737c0165be9e3de12bb7e43a19509c53ca8d9
+          git merge-base --is-ancestor "$baseline" HEAD
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          mkdir -p "$work/baseline" evidence/wave4
+          git archive "$baseline" | tar -xf - -C "$work/baseline"
+          cmp package-lock.json "$work/baseline/package-lock.json"
+          ln -s "$PWD/node_modules" "$work/baseline/node_modules"
+          ./node_modules/.bin/tsc --project "$work/baseline/tsconfig.json" --noEmit false --outDir "$work/baseline/.qualification-build"
+          ./node_modules/.bin/tsc --noEmit false --outDir .qualification-build
+          cat > "$work/paired.mjs" <<'JS'
+          import fs from 'node:fs';
+          import assert from 'node:assert/strict';
+          import os from 'node:os';
+          import {createHash} from 'node:crypto';
+          import {pathToFileURL} from 'node:url';
+          import {Session} from 'node:inspector/promises';
+          import {MessageChannel} from 'node:worker_threads';
+          const [before,after,evidence,baseSha,candidateSha]=process.argv.slice(2);
+          async function load(dir){
+            const get=p=>import(pathToFileURL(dir+'/src/'+p).href);
+            return {engine:await get('workers/engine.worker.js'),client:await get('app/workerClient.js'),config:await get('experiments/config.js'),presets:await get('experiments/presets.js'),roots:await get('runtime/roots.js'),views:await get('app/viewQueries.js')};
+          }
+          const versions={baseline:await load(before),candidate:await load(after)};
+          const take=r=>{assert.equal(r.ok,true,r.detail);return r.value;};
+          const ctx={engineBuildId:'a'.repeat(64),artifactManifestSha256:'b'.repeat(64),fixed:null,model:null},manifest='c'.repeat(64);
+          const preset=take(versions.baseline.presets.makePreset('EXP-02'));
+          const scheduled={laneId:'lane-1',gainSpec:{sourceId:'BL.GAIN.SCHEDULED.1'},antiWindup:'CONDITIONAL'};
+          const cases=[
+            {id:'equilibrium-1ms',config:{...preset,theta0Rad:0,disturbanceNm:0,hmaxUs:1000,comparisonFactor:'GAIN_SOURCE',lanes:[scheduled]}},
+            {id:'disturbed-1ms',config:{...preset,theta0Rad:.08,disturbanceNm:.01,hmaxUs:1000,comparisonFactor:'GAIN_SOURCE',lanes:[scheduled]}},
+            {id:'four-manual-event-0.25ms',config:{...preset,theta0Rad:25*Math.PI/180,disturbanceNm:0,capNm:2,hmaxUs:250,comparisonFactor:'MANUAL_GAINS',lanes:[0,.1,.2,.3].map((kp,i)=>({laneId:'lane-'+(i+1),gainSpec:{sourceId:'BL.GAIN.MANUAL.1',gains:{kp,ki:0,kd:0}},antiWindup:'CONDITIONAL'}))}}
+          ];
+          function setup(mod){
+            let host;const observations=[];
+            const client=new mod.client.WorkerClient(ctx,()=>{
+              const {port1,port2}=new MessageChannel();
+              const handle={onmessage:null,onerror:null,onmessageerror:null,postMessage:(v,t)=>port1.postMessage(v,t),terminate:()=>{host.dispose();port1.close();port2.close();}};
+              host=mod.engine.createEngineHost({post:(v,t)=>port2.postMessage(v,t),close:()=>port2.close(),fatal:d=>{throw Error(d);},observeResources:o=>observations.push(o)},ctx,manifest);
+              port2.on('message',v=>host.receive(v));port1.on('message',v=>handle.onmessage?.({data:v}));return handle;
+            });
+            return {client,observations};
+          }
+          // RunBinding must contain only the three frozen public fields.
+          async function run(mod,c){
+            const {client,observations}=setup(mod),config=take(mod.config.commitDraft(c.config));
+            try{
+              const t=performance.now(),r=take(await client.start({config,engineBuildId:ctx.engineBuildId,artifactManifestSha256:ctx.artifactManifestSha256}));
+              const elapsedMs=performance.now()-t;
+              assert.equal(r.type,'RESULT');assert.equal(r.payload.result.comparisonStatus,'COMPLETE');
+              assert.ok(r.payload.result.lanes.every(l=>l.trace!==null));
+              return {result:r.payload.result,elapsedMs,transport:client.startObservation,worker:observations.find(o=>o.operation==='START')};
+            }finally{client.dispose();}
+          }
+          const report={schema:'BL.PAIRED.DIAGNOSTIC.1',qualification:'NOT_ESTABLISHED',baseline:baseSha,candidate:candidateSha,environment:{node:process.version,platform:process.platform,arch:process.arch,cpus:os.availableParallelism(),cpuModel:os.cpus()[0]?.model},scope:'Same-run Node MessagePort host/client, not browser or physical-device timing; identical synthetic binding for source parity',cases:[],signComparisons:0,adjacentComparisons:0};
+          const file=evidence+'/wave9b-d2a-paired.json';
+          const flush=()=>fs.writeFileSync(file,JSON.stringify(report,null,2));
+          function parity(a,b){assert.deepStrictEqual(a.result,b.result);const hash=createHash('sha256');for(const l of a.result.lanes){for(const col of [l.trace.states,l.trace.segments,l.trace.commandNumbers,l.trace.commandFlags])hash.update(new Uint8Array(col.buffer,col.byteOffset,col.byteLength));}return hash.digest('hex');}
+          try{
+            // Exact endpoint and interior sign parity with the unmodified rational baseline.
+            for(const c of [[1,2,3,4],[0,0,0,0],[1,-1],[1,Number.MIN_VALUE,-1],[1,-Number.MIN_VALUE,-1],[-.25,1,-1],[-.125,.75,-1.5,1]])for(const q of [0,.25,.5,.75,1])for(const level of [-Math.PI/2,0,Math.PI/2])for(const derivative of [false,true]){
+              assert.equal(versions.candidate.roots.exactPolynomialSign(c,level,q,derivative),versions.baseline.roots.exactPolynomialSign(c,level,q,derivative));report.signComparisons++;
+            }
+            // Compare original and optimized adjacent binary64 values in the same runner.
+            const view=new DataView(new ArrayBuffer(8));let seed=0x91e10da5;
+            const word=()=>{seed^=seed<<13;seed^=seed>>>17;seed^=seed<<5;return seed>>>0;};
+            const compare=x=>{for(const k of ['nextUp','nextDown']){assert.ok(Object.is(versions.baseline.roots[k](x),versions.candidate.roots[k](x)));report.adjacentComparisons++;}};
+            for(const x of [0,-0,NaN,Infinity,-Infinity,Number.MIN_VALUE,-Number.MIN_VALUE,2**-1022,-(2**-1022),Number.MAX_VALUE,-Number.MAX_VALUE])compare(x);
+            for(let i=0;i<16384;i++){view.setUint32(0,word());view.setUint32(4,word());compare(view.getFloat64(0));}
+            for(const c of cases){
+              const row={id:c.id,samples:[],parity:'NOT_ESTABLISHED',warmup:null};report.cases.push(row);
+              const a=await run(versions.baseline,c),b=await run(versions.candidate,c);row.warmup={baselineMs:a.elapsedMs,candidateMs:b.elapsedMs,traceSha256:parity(a,b)};
+              for(let i=0;i<3;i++){
+                const pair={};
+                for(const variant of i%2===0?['baseline','candidate']:['candidate','baseline'])pair[variant]=await run(versions[variant],c);
+                const digest=parity(pair.baseline,pair.candidate);
+                assert.equal(digest,row.warmup.traceSha256);
+                const metadata=x=>({elapsedMs:x.elapsedMs,transport:x.transport,worker:x.worker});
+                row.samples.push({order:i%2===0?'baseline-first':'candidate-first',traceSha256:digest,baseline:metadata(pair.baseline),candidate:metadata(pair.candidate)});flush();
+              }
+              const median=xs=>xs.slice().sort((x,y)=>x-y)[1],p95=xs=>{const s=xs.slice().sort((x,y)=>x-y);return s[1]+.9*(s[2]-s[1]);};
+              row.statistics=Object.fromEntries(['baseline','candidate'].map(k=>{const xs=row.samples.map(s=>s[k].elapsedMs);return [k,{medianMs:median(xs),p95Ms:p95(xs)}];}));
+              row.parity='EXACT_COMPLETE_RESULT_AND_TRACE_BYTES';flush();
+            }
+            // Sampling profiles are separate from unprofiled timings; do not count
+            // profiler overhead as production runtime.
+            for(const variant of ['baseline','candidate']){
+              const s=new Session();s.connect();try{await s.post('Profiler.enable');await s.post('Profiler.start');await run(versions[variant],cases[1]);const {profile}=await s.post('Profiler.stop');fs.writeFileSync(evidence+'/wave9b-d2a-'+variant+'.cpuprofile',JSON.stringify(profile));}finally{s.disconnect();}
+            }
+            report.completed=true;
+          }finally{flush();}
+          JS
+          node "$work/paired.mjs" "$work/baseline/.qualification-build" "$PWD/.qualification-build" "$PWD/evidence/wave4" "$baseline" "$(git rev-parse HEAD)"
+      - name: Independent locked Python reference tests
+        if: always()
+        run: |
+          set -euo pipefail
+          mkdir -p evidence/wave4
+          python -m venv .venv
+          .venv/bin/python -m pip install --require-hashes --only-binary=:all: -r research/requirements.lock.txt 2>&1 | tee evidence/wave4/python-install.txt
+          .venv/bin/python -m pip check | tee evidence/wave4/pip-check.txt
+          PYTHONPATH=research .venv/bin/python -m pytest -q research/tests/test_reference.py research/tests/test_metrics.py research/tests/test_learning.py 2>&1 | tee evidence/wave4/python-tests.txt
+          PYTHONPATH=research .venv/bin/python research/generate_reference.py --output evidence/wave4/regenerated-smoke.json
+      - name: Capture current candidate supply-chain evidence (not release approval)
+        if: always() && steps.jsinstall.outcome == 'success'
+        run: |
+          set -euo pipefail
+          mkdir -p evidence/wave4
+          npm sbom --sbom-format=cyclonedx > evidence/wave4/npm-sbom.json
+          npm ls --all --json > evidence/wave4/npm-tree.json
+          test -x .venv/bin/python
+          .venv/bin/python -m pip inspect --local > evidence/wave4/pip-inspect.json
+          # Preserve response and exit code even when registry findings block the job.
+          set +e
+          npm audit --package-lock-only --json --audit-level=high > evidence/wave4/npm-audit.json 2> evidence/wave4/npm-audit-stderr.txt
+          code=$?
+          set -e
+          printf '%s\n' "$code" > evidence/wave4/npm-audit-exit.txt
+          python - <<'PY'
+          import json,pathlib,urllib.request
+          root=pathlib.Path('evidence/wave4')
+          rows=[line.split()[0].split('==') for line in pathlib.Path('research/requirements.lock.txt').read_text().splitlines() if line.strip()]
+          body={'queries':[{'package':{'ecosystem':'PyPI','name':n},'version':v} for n,v in rows]}
+          (root/'python-osv-request.json').write_text(json.dumps(body))
+          try:
+              request=urllib.request.Request('https://api.osv.dev/v1/querybatch',data=json.dumps(body).encode(),headers={'Content-Type':'application/json'})
+              with urllib.request.urlopen(request,timeout=60) as response: data=json.load(response)
+              (root/'python-osv.json').write_text(json.dumps(data))
+          except Exception as exc:
+              (root/'python-osv-error.txt').write_text(str(exc))
+              raise
+          assert isinstance(data.get('results'),list) and len(data['results'])==len(rows),'Incomplete OSV response'
+          assert all(isinstance(r,dict) and set(r)<= {'vulns'} and not r.get('vulns') for r in data['results']),'Python advisories need owner review'
+          PY
+          node --input-type=module -e "import fs from 'node:fs';import assert from 'node:assert/strict';const a=JSON.parse(fs.readFileSync('evidence/wave4/npm-audit.json','utf8'));assert(!a.error&&a.metadata?.vulnerabilities&&Number.isInteger(a.metadata.vulnerabilities.high)&&Number.isInteger(a.metadata.vulnerabilities.critical));assert.equal(a.metadata.vulnerabilities.high+a.metadata.vulnerabilities.critical,0,'High/critical advisories need owner review')"
+          test "$code" = 0
+      - name: Verify fail-closed deployment and capture actual installed license evidence
+        if: always() && steps.jsinstall.outcome == 'success'
+        run: |
+          set -euo pipefail
+          test -x .venv/bin/python
+          .venv/bin/python - <<'PY'
+          import base64, hashlib, importlib.metadata as md, json, pathlib, re, subprocess
+          root=pathlib.Path('evidence/wave4')
+          def h(b): return hashlib.sha256(b).hexdigest()
+          def read(p): return pathlib.Path(p).read_bytes()
+          base=json.loads(read('docs/ADOPTED_BASELINE.json'))
+          npm_bytes=read('package-lock.json')
+          py_bytes=read('research/requirements.lock.txt')
+          assert h(npm_bytes)==base['toolchain']['npmLockSha256']
+          assert h(py_bytes)==base['toolchain']['pythonLockSha256']
+          lock=json.loads(npm_bytes)['packages']
+          py=sorted(line.split()[0] for line in py_bytes.decode().splitlines() if re.match(r'^[A-Za-z0-9_.-]+==',line))
+          notice=read('THIRD_PARTY_NOTICES.txt').decode()
+          assert 'Npm lock SHA-256: '+h(npm_bytes) in notice
+          assert 'Python lock SHA-256: '+h(py_bytes) in notice
+          npm_rows=['\t'.join([p,v['version'],v.get('license','UNDECLARED'),'dev' if v.get('dev') else 'runtime','optional' if v.get('optional') else 'required']) for p,v in sorted(lock.items()) if p]
+          assert notice.split('path\tversion\tdeclared license\tdependency class\tinstallation class\n',1)[1].split('\n\nPYTHON HASH-LOCK INVENTORY',1)[0].splitlines()==npm_rows
+          assert notice.split('PYTHON HASH-LOCK INVENTORY (license evidence collected from installed wheels)\n',1)[1].splitlines()==py
+          assert not pathlib.Path('LICENSE').exists(), 'Project license requires owner decision'
+          workflow=read('.github/workflows/pages.yml').decode()
+          assert re.findall(r'^  (\w+):$',workflow,re.M)==['workflow_dispatch','authorization']
+          assert '\npermissions: {}\n' in workflow
+          assert not re.search(r'^\s*(uses|environment|secrets|with|if):',workflow,re.M)
+          assert not any(s in workflow for s in ['pages: write','id-token: write','pull_request_target','upload-pages-artifact','deploy-pages'])
+          command=workflow.split('        run: |\n',1)[1]
+          script='\n'.join(line[10:] for line in command.splitlines())+'\n'
+          result=subprocess.run(['bash','-c',script],capture_output=True,text=True)
+          (root/'pages-deployment-refusal.txt').write_text(result.stdout+result.stderr)
+          assert result.returncode==2 and 'BLOCKED: no adopted release authorization' in result.stdout
+          def notice_name(p):
+              return bool(re.match(r'^(?:licen[cs]e|copying|copyright|notice|authors|third[-_ ]party)(?:[._ -]|$)',p.name,re.I)) or 'licenses' in p.parts
+          def blob(p,relative):
+              b=p.read_bytes()
+              return {'path':str(relative),'sha256':h(b),'bytes':len(b),'contentBase64':base64.b64encode(b).decode()}
+          report={'schema':'BL.CANDIDATE.LICENSE.EVIDENCE.1','checkout':subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),'npmLockSha256':h(npm_bytes),'pythonLockSha256':h(py_bytes),'releaseAuthorized':False,'licenseReview':'REQUIRED','npm':[],'python':[]}
+          for p,v in sorted(lock.items()):
+              if not p: continue
+              folder=pathlib.Path(p)
+              manifest=folder/'package.json'
+              row={'path':p,'version':v['version'],'declaredLicense':v.get('license'),'dev':bool(v.get('dev')),'optional':bool(v.get('optional')),'installed':manifest.is_file()}
+              if row['installed']:
+                  m=json.loads(manifest.read_bytes())
+                  assert m['version']==v['version'],p
+                  row.update(name=m['name'],installedLicense=m.get('license'),notices=[blob(f,f.relative_to(folder)) for f in sorted(folder.iterdir()) if f.is_file() and not f.is_symlink() and notice_name(f)])
+              else:
+                  assert v.get('optional') or v.get('devOptional'), 'Missing nonoptional dependency '+p
+              report['npm'].append(row)
+          for spec in py:
+              name,version=spec.split('==')
+              d=md.distribution(name)
+              assert d.version==version,name
+              files=[]
+              for item in sorted(d.files or [],key=str):
+                  p=pathlib.Path(d.locate_file(item))
+                  if notice_name(pathlib.PurePosixPath(str(item))) and p.is_file() and not p.is_symlink():
+                      files.append(blob(p,item))
+              report['python'].append({'name':d.metadata['Name'],'version':version,'license':d.metadata.get('License'),'licenseExpression':d.metadata.get('License-Expression'),'licenseClassifiers':[x for x in d.metadata.get_all('Classifier',[]) if x.startswith('License ::')],'notices':files})
+          report['limitations']=['Lock metadata and installed notice files only','Optional packages on other platforms and bundled/native component obligations need review','Not legal or public distribution clearance']
+          (root/'candidate-license-evidence.json').write_text(json.dumps(report,indent=2)+'\n')
+          print(json.dumps({'npmLocked':len(report['npm']),'npmInstalled':sum(r['installed'] for r in report['npm']),'pythonLocked':len(report['python']),'deploymentRefusal':'PASS','licenseReview':'REQUIRED'}))
+          PY
+      - name: Exercise private campaign authorization refusal fixtures
+        if: always() && steps.jsinstall.outcome == 'success'
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json,os,pathlib,subprocess,tempfile
+          workflow=pathlib.Path('.github/workflows/ci.yml').read_text()
+          step=workflow.split('      - name: Validate explicit private owner dispatch before checkout\n',1)[1].split('      - uses: actions/checkout@',1)[0]
+          body=step.split('        run: |\n',1)[1]
+          script='\n'.join(line[10:] for line in body.splitlines())+'\n'
+          baseline={'STAGE':'runtime-reference','CANDIDATE':'a'*40,'GITHUB_SHA':'a'*40,'DECISION':'Constructed authorization fixture only','OWNER':'fixture-owner','GITHUB_ACTOR':'fixture-owner','TRIGGERING_ACTOR':'fixture-owner','PRIVATE_REPO':'true','GITHUB_REF':'refs/heads/wave3a/pid-kernel','GITHUB_RUN_ATTEMPT':'1','GITHUB_RUN_ID':'1'}
+          negatives={'nonowner':{'GITHUB_ACTOR':'other'},'triggering actor mismatch':{'TRIGGERING_ACTOR':'other'},'public repository':{'PRIVATE_REPO':'false'},'wrong branch':{'GITHUB_REF':'refs/heads/main'},'retry':{'GITHUB_RUN_ATTEMPT':'2'},'wrong stage':{'STAGE':'locked-test'},'wrong commit':{'CANDIDATE':'b'*40},'invalid sha':{'CANDIDATE':'invalid'},'missing decision':{'DECISION':' '}}
+          report=[]
+          for label,changes in negatives.items():
+              with tempfile.TemporaryDirectory() as tmp:
+                  r=subprocess.run(['bash','-c',script],cwd=tmp,env={**os.environ,**baseline,**changes},capture_output=True,text=True)
+                  assert r.returncode!=0 and not pathlib.Path(tmp,'evidence/qualification-authorization/authorization.json').exists(),label
+                  report.append({'fixture':label,'refused':True,'exit':r.returncode})
+          # A synthetic valid authorization can be tested in a disposable directory only.
+          for stage in ('runtime-reference','classical-full'):
+              with tempfile.TemporaryDirectory() as tmp:
+                  r=subprocess.run(['bash','-c',script],cwd=tmp,env={**os.environ,**baseline,'STAGE':stage},capture_output=True,text=True)
+                  assert r.returncode==0,r.stderr
+                  a=json.loads(pathlib.Path(tmp,'evidence/qualification-authorization/authorization.json').read_bytes())
+                  assert a['checkout']=='a'*40 and a['stage']==stage and not a['releaseAuthorized'] and not a['lockedTestAuthorized'] and a['gates']=='OPEN'
+                  report.append({'fixture':stage,'syntheticAccepted':True})
+          # The three existing inline entrypoints must execute identical runner code.
+          import re
+          runners=re.findall(r"cat > \.qualification-build/run\.mjs <<'JS'\n(.*?)\n          JS",workflow,re.S)
+          assert len(runners)==3 and len(set(runners))==1
+          pathlib.Path('evidence/wave4/qualification-authorization-fixtures.json').write_text(json.dumps({'scope':'SYNTHETIC_ONLY','actualCampaignAuthorized':False,'fixtures':report,'sharedRunnerBytes':True},indent=2)+'\n')
+          print(json.dumps({'refusalFixtures':len(negatives),'syntheticValidFixtures':2,'actualCampaignAuthorized':False}))
+          PY
+      - name: Development-only dataset generation and all-row target parity
+        if: always() && steps.jsinstall.outcome == 'success'
+        env:
+          OMP_NUM_THREADS: '1'
+          OPENBLAS_NUM_THREADS: '1'
+          MKL_NUM_THREADS: '1'
+          BLIS_NUM_THREADS: '1'
+          VECLIB_MAXIMUM_THREADS: '1'
+        run: |
+          set -euo pipefail
+          PYTHONPATH=research .venv/bin/python research/dataset.py --stage development --output evidence/wave4/dataset-development | tee evidence/wave4/dataset-generation.txt
+          ./node_modules/.bin/tsc --noEmit false --outDir .qualification-build
+          cat > .qualification-build/dataset-parity.mjs <<'JS'
+          import fs from 'node:fs';
+          import assert from 'node:assert/strict';
+          import {createHash} from 'node:crypto';
+          import {parseStrictJson,EVIDENCE_JSON_LIMITS} from './src/core/strictJson.js';
+          import {canonicalBytes} from './src/core/canonical.js';
+          import {sha256} from './src/core/sha256.js';
+          import {canonicalizeFeatures} from './src/ai/features.js';
+          import {createPlant} from './src/physics/plant.js';
+          import {discreteDesign} from './src/control/gainDesign.js';
+          const dir='evidence/wave4/dataset-development';
+          const get=r=>{if(!r.ok)throw Error(r.detail);return r.value;};
+          const read=(name)=>{
+           const raw=fs.readFileSync(dir+'/'+name),value=get(parseStrictJson(raw,EVIDENCE_JSON_LIMITS));
+           assert.deepEqual(Buffer.from(get(canonicalBytes(value,EVIDENCE_JSON_LIMITS))),raw,'Python/TS canonical bytes differ '+name);
+           assert.equal(sha256(raw),createHash('sha256').update(raw).digest('hex'));
+           return {value,digest:sha256(raw)};
+          };
+          const p=read('protocol.json'),r=read('development-report.json').value;
+          assert.equal(r.status,'PASS');assert.equal(r.scope,'DEVELOPMENT_ONLY');assert.equal(r.lockedTestStatus,'NOT_OPENED');
+          assert.equal(r.protocolSha256,p.digest);
+          assert.equal(p.value.partitions.lockedTest.seed,75);assert.equal(p.value.partitions.lockedTest.count,500);assert.deepEqual(Object.keys(p.value.partitions.lockedTest).sort(),['count','seed']);
+          assert.deepEqual(r.partitions.map(x=>x.role),['train','validation']);
+          const seen=new Set(),results=[],failures=[];
+          for(const [idx,role] of ['train','validation'].entries()){
+           const {value:rows,digest}=read(role+'.json'),meta=r.partitions[idx],n=idx===0?2010:400;
+           assert.equal(digest,meta.sha256);assert.equal(rows.length,n);assert.equal(meta.uniqueCount,n);
+           let maxTargetDelta=0,maxIndependentDelta=0,maxTargetPole=0;
+           for(const [i,row] of rows.entries()){
+            try{
+             assert.equal(row.rowId,(idx===0?'TRAIN':'VAL')+'-'+String(i+1).padStart(4,'0'));
+             assert.equal(row.role,idx===1?'VALIDATION_RANDOM':i<2000?'TRAIN_RANDOM':'TRAIN_ANCHOR');
+             assert.equal(row.status,'PASS');
+             const raw=row.rawFeatures,c=get(canonicalizeFeatures(raw.mpKg,raw.hM));
+             assert.equal(c.featureKey,row.featureKey);assert.equal(c.canonicalFeatures.mpKg,row.canonicalFeatures.mpKg);assert.equal(c.canonicalFeatures.hM,row.canonicalFeatures.hM);
+             assert(!seen.has(c.featureKey),'Duplicate canonical key');seen.add(c.featureKey);
+             const plant=get(createPlant({modelId:'BL.PENDULUM.FIXED_PIVOT.1',modelVersion:'1.0.0',...c.canonicalFeatures})),d=get(discreteDesign(plant,5000));
+             assert(d.inBounds);assert(d.targetError<=1e-8);
+             for(const [j,k] of ['kp','ki','kd'].entries()){
+              const x=d.gains[k],y=row.target[j],z=row.independentTarget[j];
+              assert(Math.abs(x-y)<=Math.max(1e-7,1e-8*Math.abs(y)),'Candidate label parity');
+              assert(Math.abs(x-z)<=Math.max(1e-7,1e-8*Math.abs(z)),'Independent label parity');
+              maxTargetDelta=Math.max(maxTargetDelta,Math.abs(x-y));maxIndependentDelta=Math.max(maxIndependentDelta,Math.abs(x-z));
+             }
+             maxTargetPole=Math.max(maxTargetPole,d.targetError);
+            }catch(e){failures.push({rowId:row.rowId,diagnostic:String(e)});}
+           }
+           results.push({role,planned:n,actual:rows.length,maxTargetDelta,maxIndependentDelta,maxTargetPole,sha256:digest});
+          }
+          if(seen.size!==2410)failures.push({rowId:null,diagnostic:'Canonical row accounting mismatch'});
+          const names=fs.readdirSync(dir).sort();
+          assert.deepEqual(names,['development-report.json','protocol.json','train.json','validation.json']);
+          const summary={scope:'DEVELOPMENT_ONLY',lockedTestStatus:'NOT_OPENED',results,failures,passed:failures.length===0};
+          fs.writeFileSync(dir+'/typescript-parity.json',JSON.stringify(summary));
+          console.log(JSON.stringify(summary));if(failures.length)process.exitCode=2;
+          JS
+          node .qualification-build/dataset-parity.mjs | tee evidence/wave4/dataset-parity.txt
+      - name: Constructed training pipeline checks (no registered fit)
+        if: always() && steps.jsinstall.outcome == 'success'
+        env:
+          OMP_NUM_THREADS: '1'
+          OPENBLAS_NUM_THREADS: '1'
+          MKL_NUM_THREADS: '1'
+          BLIS_NUM_THREADS: '1'
+          VECLIB_MAXIMUM_THREADS: '1'
+        run: |
+          set -euo pipefail
+          mkdir -p evidence/wave4/training-development
+          set +e
+          PYTHONPATH=research .venv/bin/python research/train_model.py --stage train-validation --output evidence/wave4/training-development/forbidden --dataset evidence/wave4/dataset-development > evidence/wave4/training-development/denied.txt 2>&1
+          denied=$?
+          set -e
+          test "$denied" != 0
+          grep -q 'full G0 adoption and candidate registration absent' evidence/wave4/training-development/denied.txt
+          test ! -e evidence/wave4/training-development/forbidden
+          PYTHONPATH=research .venv/bin/python research/train_model.py --stage development-check --output evidence/wave4/training-development/training-development.json | tee evidence/wave4/training-development/stdout.txt
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          import assert from 'node:assert/strict';
+          import {parseStrictJson,EVIDENCE_JSON_LIMITS} from './.qualification-build/src/core/strictJson.js';
+          import {canonicalBytes} from './.qualification-build/src/core/canonical.js';
+          const raw=fs.readFileSync('evidence/wave4/training-development/training-development.json');
+          const v=parseStrictJson(raw,EVIDENCE_JSON_LIMITS);assert(v.ok);
+          const c=canonicalBytes(v.value,EVIDENCE_JSON_LIMITS);assert(c.ok);
+          assert.deepEqual(Buffer.from(c.value),raw);
+          assert.equal(v.value.scope,'CONSTRUCTED_FIXTURES_ONLY');
+          assert.equal(v.value.registeredFit,false);
+          assert.equal(v.value.lockedTestStatus,'NOT_OPENED');
+          assert.equal(v.value.modelArtifactWritten,false);
+          assert.equal(v.value.regression.rank,2);
+          assert.equal(v.value.fixtureSerialization.parameterCount,371);
+          assert.equal(v.value.status,'PASS');
+          for(const f of ['models/ml-params.json','models/simple-regression.json','models/ml-manifest.json'])assert(!fs.existsSync(f));
+          console.log('Training fixture report independently verified; no model artifact generated');
+          JS
+      - name: Generate independent symbolic metric fixture and compare TypeScript
+        if: always() && steps.jsinstall.outcome == 'success'
+        run: |
+          set -euo pipefail
+          PYTHONPATH=research .venv/bin/python research/reference_metrics.py --output evidence/wave4/metric-oracle.json
+          cp tests/fixtures/reference.json evidence/wave4/original-reference.json
+          trap 'cp evidence/wave4/original-reference.json tests/fixtures/reference.json' EXIT
+          cp evidence/wave4/metric-oracle.json tests/fixtures/reference.json
+          npm test -- tests/unit/metrics.test.ts --reporter=verbose 2>&1 | tee evidence/wave4/metric-parity.txt
+          test "$(grep -c 'BL_METRIC_ORACLE_CASE {' evidence/wave4/metric-parity.txt)" = 15
+      - name: Execute preregistered four-period classical diagnostic sample
+        if: always() && steps.jsinstall.outcome == 'success'
+        id: classicalsmoke
+        env:
+          BENCHMARK_DIR: evidence/wave5f-smoke
+          BENCHMARK_MODE: smoke
+        run: |
+          set -euo pipefail
+          mkdir -p "$BENCHMARK_DIR"
+          git rev-parse HEAD > "$BENCHMARK_DIR/commit.txt"
+          ./node_modules/.bin/tsc --noEmit false --outDir .qualification-build
+          cat > .qualification-build/run.mjs <<'JS'
+          import fs from 'node:fs';
+          import {gzipSync} from 'node:zlib';
+          import {execFileSync} from 'node:child_process';
+          import {validateFixedDesign} from './src/control/fixedDesign.js';
+          import {cases,diagnostics,classicalShard,PERIODS} from './src/qualification/scenarios.js';
+          import {makeIdentity,runClassicalCase,runDiagnostic} from './src/qualification/classical.js';
+          import {classicalReport,inspectShard} from './src/qualification/report.js';
+          import {createHash} from 'node:crypto';
+          const dir=process.env.BENCHMARK_DIR;
+          fs.mkdirSync(dir+'/traces',{recursive:true});
+          const sha=b=>createHash('sha256').update(b).digest('hex');
+          const canonical=v=>JSON.stringify(v===null||typeof v!=='object'?v:Array.isArray(v)?v.map(x=>JSON.parse(canonical(x))):Object.fromEntries(Object.keys(v).sort().map(k=>[k,JSON.parse(canonical(v[k]))])));
+          const git=(...a)=>execFileSync('git',a,{maxBuffer:8*1024*1024});
+          const checkout=git('rev-parse','HEAD').toString().trim();
+          if(checkout!==process.env.GITHUB_SHA)throw Error('Checkout identity mismatch');
+          const bytes=fs.readFileSync('models/fixed-minimax.json'),admitted=validateFixedDesign(bytes);
+          if(!admitted.ok)throw Error(admitted.detail);
+          const fixed=admitted.value,base=fs.readFileSync('docs/ADOPTED_BASELINE.json'),record=JSON.parse(base);
+          const excluded=new Set(['docs/ADOPTED_BASELINE.json','docs/BL_FILE_BUILD_MANIFEST.csv','docs/BL_MASTER_BUILD_CHECKLIST.md']);
+          const source=git('ls-files','-z').toString().split('\0').filter(Boolean).sort().filter(p=>!excluded.has(p)).map(path=>({path,sha256:sha(fs.readFileSync(path))}));
+          git('diff','--quiet','HEAD','--');
+          const artifactManifestSha256=sha(canonical({domain:'BL.PRIVATE.CLASSICAL_CANDIDATE.1',fixedDigest:sha(bytes),learned:null}));
+          const build=sha(canonical({domain:'BL.WAVE8.CANDIDATE.1',sourceTreeDigest:sha(canonical(source)),baselineManifestSha256:sha(base),dependencyLockDigest:sha(canonical({npm:sha(fs.readFileSync('package-lock.json')),python:sha(fs.readFileSync('research/requirements.lock.txt')),toolchain:record.toolchain})),artifactManifestSha256}));
+          const identity=makeIdentity(build,artifactManifestSha256,fixed);
+          if(checkout!==fs.readFileSync(dir+'/commit.txt','utf8').trim())throw Error('Wrong recorded checkout');
+          const all=cases(),mode=process.env.BENCHMARK_MODE;
+          let plan=[],diag=[],period=null,shard=null;
+          if(mode==='smoke')plan=PERIODS.map(t=>all.find(c=>c.tsUs===t&&c.dataset==='PRIMARY'));
+          else if(mode==='diagnostics'){const d=diagnostics();if(!d.ok)throw Error(d.detail);diag=d.value;}
+          else if(mode==='full'){period=Number(process.env.PERIOD_US);shard=Number(process.env.SHARD);plan=classicalShard(period,shard);}
+          else throw Error('Unknown qualification mode');
+          const binding={checkout,runId:process.env.GITHUB_RUN_ID,runAttempt:process.env.GITHUB_RUN_ATTEMPT,mode,period,shard};
+          fs.writeFileSync(dir+'/plan.json',JSON.stringify({binding,identity,all,selected:plan,diagnostics:diag}));
+          fs.writeFileSync(dir+'/rows.jsonl','');
+          const rows=[],traceDigests={};
+          const sink=async(row,trace)=>{
+            if(trace&&row.traceRef){
+              const h=trace.header,re=h.resolvedExperiment;
+              if(h.requestId!==row.caseId||h.requestHash!==row.requestHash||h.reproductionHash!==row.reproductionHash||re.engineBuildId!==identity.engineBuildId||re.artifactManifestSha256!==identity.artifactManifestSha256||trace.terminal.reason!==row.terminalReason||trace.terminal.tS!==row.tEndS||row.traceRef!=='traces/'+row.caseId+'-'+h.laneId+'.json.gz'||Object.hasOwn(traceDigests,row.traceRef))throw Error('Trace ownership mismatch');
+              const wire={...trace,states:Array.from(trace.states),segments:Array.from(trace.segments),commandNumbers:Array.from(trace.commandNumbers),commandFlags:Array.from(trace.commandFlags)};
+              const compressed=gzipSync(JSON.stringify(wire),{level:1});
+              fs.writeFileSync(dir+'/'+row.traceRef,compressed,{flag:'wx'});
+              traceDigests[row.traceRef]=sha(compressed);
+            }
+            fs.appendFileSync(dir+'/rows.jsonl',JSON.stringify(row)+'\n');rows.push(row);
+            console.log(JSON.stringify({caseId:row.caseId,source:row.sourceId,terminal:row.terminalReason,analysis:row.analysisStatus,diagnostic:row.diagnostic}));
+          };
+          let stopped=false,completed=false;
+          process.on('SIGTERM',()=>{stopped=true;});const hooks={cancelled:()=>stopped};
+          try{
+            for(const c of plan){if(stopped)break;await runClassicalCase(c,identity,fixed,sink,hooks);}
+            for(const d of diag){if(stopped)break;await runDiagnostic(d,identity,fixed,sink,hooks);}
+            completed=!stopped;
+          }finally{
+            const raw=fs.readFileSync(dir+'/rows.jsonl');
+            const envelope={schema:'BL.CLASSICAL.SHARD.1',binding,identity,rowsSha256:sha(raw),rowCount:rows.length,traceDigests,completed};
+            fs.writeFileSync(dir+'/shard.json',JSON.stringify(envelope,null,2));
+            const check=inspectShard(envelope,raw,binding,identity,plan,diag),issues=[...check.issues];
+            for(const [ref,digest] of Object.entries(traceDigests))if(sha(fs.readFileSync(dir+'/'+ref))!==digest)issues.push('Trace bytes mismatch '+ref);
+            const report=classicalReport(plan,rows.filter(r=>r.dataset==='PRIMARY'||r.dataset==='COVERAGE'),identity);
+            fs.writeFileSync(dir+'/report.json',JSON.stringify({...report,selectedOnly:true,fullCampaignPass:false,diagnosticPlanned:diag.length,diagnosticActual:rows.length-report.actual,shardIssues:issues,stopped}));
+            if(issues.length)process.exitCode=2;
+          }
+          JS
+          node .qualification-build/run.mjs 2>&1 | tee "$BENCHMARK_DIR/run.txt"
+      - name: Independent nonlinear and dense metric comparison on diagnostic sample
+        if: always() && steps.classicalsmoke.outcome != 'skipped'
+        run: |
+          set -euo pipefail
+          test -s evidence/wave5f-smoke/rows.jsonl
+          PYTHONPATH=research .venv/bin/python research/reference_metrics.py --benchmark-rows evidence/wave5f-smoke/rows.jsonl --output evidence/wave5f-smoke/independent.jsonl
+      - name: Preserve classical diagnostic evidence
+        if: always()
+        run: |
+          set -euo pipefail
+          mkdir -p evidence/wave5f-smoke
+          cd evidence/wave5f-smoke
+          find . -type f ! -name evidence.sha256 -print0 | sort -z | xargs -0 sha256sum > evidence.sha256
+      - name: Upload classical diagnostic evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: balance-lab-wave5f-smoke-${{ github.run_id }}
+          path: evidence/wave5f-smoke/
+          retention-days: 14
+      - name: Build private browser candidate (not public release)
+        if: always() && steps.jsinstall.outcome == 'success'
+        id: browserbuild
+        run: |
+          set -euo pipefail
+          mkdir -p evidence/wave8-browser
+          git rev-parse HEAD > evidence/wave8-browser/commit.txt
+          python - <<'PY'
+          import hashlib,json,pathlib,subprocess,csv,os
+          def h(b): return hashlib.sha256(b).hexdigest()
+          def raw(p): return pathlib.Path(p).read_bytes()
+          def canonical(v): return json.dumps(v,sort_keys=True,separators=(',',':'),ensure_ascii=False).encode()
+          paths=sorted(x for x in subprocess.check_output(['git','ls-files','-z']).decode().split('\x00') if x)
+          manifest=list(csv.DictReader(pathlib.Path('docs/BL_FILE_BUILD_MANIFEST.csv').open()))
+          assert set(paths)<={r['path'] for r in manifest}
+          baseline=raw('docs/ADOPTED_BASELINE.json')
+          record=json.loads(baseline)
+          for item in record['owners']:
+              assert h(raw(item['path']))==item['sha256']
+          for item in record['planning']:
+              frozen=subprocess.check_output(['git','show',record['snapshot']['commitSha']+':'+item['path']])
+              assert h(frozen)==item['sha256']
+          fixed=raw('models/fixed-minimax.json')
+          fixedDigest=h(fixed)
+          assert fixedDigest=='57ffd40c9a9224906d96a698e9e3fa2e57d30330f2dce411c891444bbc0d3a05'
+          excluded={'docs/ADOPTED_BASELINE.json','docs/BL_FILE_BUILD_MANIFEST.csv','docs/BL_MASTER_BUILD_CHECKLIST.md'}
+          source=[{'path':p,'sha256':h(raw(p))} for p in paths if p not in excluded]
+          sourceTreeDigest=h(canonical(source))
+          baselineManifestSha256=h(baseline)
+          artifactManifestSha256=h(canonical({'domain':'BL.PRIVATE.CLASSICAL_CANDIDATE.1','fixedDigest':fixedDigest,'learned':None}))
+          dependencyLockDigest=h(canonical({'npm':h(raw('package-lock.json')),'python':h(raw('research/requirements.lock.txt')),'toolchain':record['toolchain']}))
+          identity={'domain':'BL.WAVE8.CANDIDATE.1','baselineManifestSha256':baselineManifestSha256,'sourceTreeDigest':sourceTreeDigest,'dependencyLockDigest':dependencyLockDigest,'artifactManifestSha256':artifactManifestSha256}
+          engineBuildId=h(canonical(identity))
+          binding={'engineBuildId':engineBuildId,'artifactManifestSha256':artifactManifestSha256,'baselineManifestSha256':baselineManifestSha256,'fixedArtifactText':fixed.decode()}
+          with open(os.environ['GITHUB_ENV'],'a') as out: out.write('BL_CANDIDATE_BINDING='+json.dumps(binding,separators=(',',':'))+'\n')
+          pathlib.Path('evidence/wave8-browser/identity.json').write_text(json.dumps({**identity,'engineBuildId':engineBuildId,'fixedDigest':fixedDigest,'learned':None,'source':source,'releaseAuthorized':False},indent=2))
+          PY
+          export BL_CANDIDATE_BINDING="$(sed -n 's/^BL_CANDIDATE_BINDING=//p' "$GITHUB_ENV" | tail -1)"
+          ./node_modules/.bin/vite build --mode wave8-candidate 2>&1 | tee evidence/wave8-browser/build.txt
+          find dist -type f -print0 | sort -z | xargs -0 sha256sum > evidence/wave8-browser/dist.sha256
+          git rev-parse HEAD > evidence/wave8-browser/commit.txt
+          set +e
+          npm run build > evidence/wave8-browser/public-release-refusal.txt 2>&1
+          code=$?
+          set -e
+          test "$code" != 0
+      - name: Build and statically verify private offline candidate
+        if: always() && steps.browserbuild.outcome == 'success'
+        run: |
+          set -euo pipefail
+          mkdir -p evidence/wave9-offline
+          npm run build:offline -- --candidate 2>&1 | tee evidence/wave9-offline/build.txt
+      - name: Verify exact private distribution identity, size, CSP and negative fixtures
+        if: always() && steps.browserbuild.outcome == 'success'
+        run: |
+          set -euo pipefail
+          node scripts/verifyRelease.mjs --candidate --negative-fixtures 2>&1 | tee evidence/wave8-browser/package-verification.txt
+          if node scripts/verifyRelease.mjs --release > evidence/wave8-browser/release-verifier-refusal.txt 2>&1; then exit 1; fi
+          grep -q 'Public release prohibited' evidence/wave8-browser/release-verifier-refusal.txt
+      - name: Install pinned Playwright engines and execute real browser tests
+        if: always() && steps.browserbuild.outcome == 'success'
+        run: |
+          set -euo pipefail
+          ./node_modules/.bin/playwright install --with-deps chromium firefox webkit 2>&1 | tee evidence/wave8-browser/install.txt
+          ./node_modules/.bin/playwright test 2>&1 | tee evidence/wave8-browser/tests.txt
+      - name: Anonymous candidate smoke against exact static root and subpath (not public deployment)
+        if: always() && steps.browserbuild.outcome == 'success'
+        run: |
+          set -euo pipefail
+          npm run smoke:public -- --candidate --local-candidate 2>&1 | tee evidence/wave8-browser/deployment-smoke.txt
+          if npm run smoke:public -- --url https://example.invalid/ > evidence/wave8-browser/public-smoke-refusal.txt 2>&1; then exit 1; fi
+          grep -q 'Public release prohibited' evidence/wave8-browser/public-smoke-refusal.txt
+      - name: Preserve browser results including failures
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: balance-lab-wave8-browser-${{ github.run_id }}
+          path: |
+            evidence/wave8-browser/
+            playwright-report/
+            evidence/wave9-offline/balance-lab-offline.html
+            evidence/wave9-offline/packaging.json
+            evidence/wave9-offline/build.txt
+          if-no-files-found: error
+          retention-days: 30
+      - name: Preserve candidate and actual evidence
+        if: always()
+        run: |
+          set -euo pipefail
+          mkdir -p evidence/wave4
+          git archive --format=zip --output=evidence/wave4/Balance-Lab-Wave4-candidate.zip HEAD
+          cd evidence/wave4
+          find . -maxdepth 1 -type f ! -name evidence.sha256 -print0 | sort -z | xargs -0 sha256sum > evidence.sha256
+      - name: Upload candidate evidence even on failure
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: balance-lab-wave4-${{ github.run_id }}-${{ github.run_attempt }}
+          path: evidence/wave4/
+          if-no-files-found: error
+          retention-days: 30
+
+  wave8d-build-diagnostic:
+    # Independent quick compile/build evidence, not a qualification gate.
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'wave3a/pid-kernel'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22.23.5'
+          package-manager-cache: false
+      - name: Exact locked install
+        id: quickinstall
+        run: |
+          set -euo pipefail
+          mkdir -p evidence/wave8-browser
+          test "$(npm --version)" = 10.9.9
+          npm ci --ignore-scripts --strict-peer-deps --engine-strict --no-audit --no-fund 2>&1 | tee evidence/wave8-browser/npm.txt
+      - name: Independent compiler diagnostic
+        run: |
+          set -euo pipefail
+          npm run typecheck 2>&1 | tee evidence/wave8-browser/typecheck.txt
+      - name: Build private browser candidate (not public release)
+        if: always() && steps.quickinstall.outcome == 'success'
+        id: browserbuild
+        run: |
+          set -euo pipefail
+          mkdir -p evidence/wave8-browser
+          git rev-parse HEAD > evidence/wave8-browser/commit.txt
+          python - <<'PY'
+          import hashlib,json,pathlib,subprocess,csv,os
+          def h(b): return hashlib.sha256(b).hexdigest()
+          def raw(p): return pathlib.Path(p).read_bytes()
+          def canonical(v): return json.dumps(v,sort_keys=True,separators=(',',':'),ensure_ascii=False).encode()
+          paths=sorted(x for x in subprocess.check_output(['git','ls-files','-z']).decode().split('\x00') if x)
+          manifest=list(csv.DictReader(pathlib.Path('docs/BL_FILE_BUILD_MANIFEST.csv').open()))
+          assert set(paths)<={r['path'] for r in manifest}
+          baseline=raw('docs/ADOPTED_BASELINE.json')
+          record=json.loads(baseline)
+          for item in record['owners']:
+              assert h(raw(item['path']))==item['sha256']
+          for item in record['planning']:
+              frozen=subprocess.check_output(['git','show',record['snapshot']['commitSha']+':'+item['path']])
+              assert h(frozen)==item['sha256']
+          fixed=raw('models/fixed-minimax.json')
+          fixedDigest=h(fixed)
+          assert fixedDigest=='57ffd40c9a9224906d96a698e9e3fa2e57d30330f2dce411c891444bbc0d3a05'
+          excluded={'docs/ADOPTED_BASELINE.json','docs/BL_FILE_BUILD_MANIFEST.csv','docs/BL_MASTER_BUILD_CHECKLIST.md'}
+          source=[{'path':p,'sha256':h(raw(p))} for p in paths if p not in excluded]
+          sourceTreeDigest=h(canonical(source))
+          baselineManifestSha256=h(baseline)
+          artifactManifestSha256=h(canonical({'domain':'BL.PRIVATE.CLASSICAL_CANDIDATE.1','fixedDigest':fixedDigest,'learned':None}))
+          dependencyLockDigest=h(canonical({'npm':h(raw('package-lock.json')),'python':h(raw('research/requirements.lock.txt')),'toolchain':record['toolchain']}))
+          identity={'domain':'BL.WAVE8.CANDIDATE.1','baselineManifestSha256':baselineManifestSha256,'sourceTreeDigest':sourceTreeDigest,'dependencyLockDigest':dependencyLockDigest,'artifactManifestSha256':artifactManifestSha256}
+          engineBuildId=h(canonical(identity))
+          binding={'engineBuildId':engineBuildId,'artifactManifestSha256':artifactManifestSha256,'baselineManifestSha256':baselineManifestSha256,'fixedArtifactText':fixed.decode()}
+          with open(os.environ['GITHUB_ENV'],'a') as out: out.write('BL_CANDIDATE_BINDING='+json.dumps(binding,separators=(',',':'))+'\n')
+          pathlib.Path('evidence/wave8-browser/identity.json').write_text(json.dumps({**identity,'engineBuildId':engineBuildId,'fixedDigest':fixedDigest,'learned':None,'source':source,'releaseAuthorized':False},indent=2))
+          PY
+          export BL_CANDIDATE_BINDING="$(sed -n 's/^BL_CANDIDATE_BINDING=//p' "$GITHUB_ENV" | tail -1)"
+          ./node_modules/.bin/vite build --mode wave8-candidate 2>&1 | tee evidence/wave8-browser/build.txt
+          find dist -type f -print0 | sort -z | xargs -0 sha256sum > evidence/wave8-browser/dist.sha256
+          git rev-parse HEAD > evidence/wave8-browser/commit.txt
+          set +e
+          npm run build > evidence/wave8-browser/public-release-refusal.txt 2>&1
+          code=$?
+          set -e
+          test "$code" != 0
+      - name: Independent offline packaging diagnostic
+        if: always() && steps.browserbuild.outcome == 'success'
+        run: |
+          set -euo pipefail
+          mkdir -p evidence/wave9-offline
+          npm run build:offline -- --candidate 2>&1 | tee evidence/wave9-offline/build.txt
+      - name: Verify exact private distribution identity, size, CSP and negative fixtures
+        if: always() && steps.browserbuild.outcome == 'success'
+        run: |
+          set -euo pipefail
+          node scripts/verifyRelease.mjs --candidate --negative-fixtures 2>&1 | tee evidence/wave8-browser/package-verification.txt
+          if node scripts/verifyRelease.mjs --release > evidence/wave8-browser/release-verifier-refusal.txt 2>&1; then exit 1; fi
+          grep -q 'Public release prohibited' evidence/wave8-browser/release-verifier-refusal.txt
+      - name: Preserve actual candidate source and diagnostic build
+        if: always()
+        run: |
+          set -euo pipefail
+          mkdir -p evidence/wave8-browser
+          git archive --format=zip --output=evidence/wave8-browser/candidate.zip HEAD
+          git rev-parse HEAD > evidence/wave8-browser/commit.txt
+          if test -d dist; then cp -R dist evidence/wave8-browser/dist; fi
+          if test -f evidence/wave9-offline/packaging.json; then cp evidence/wave9-offline/{balance-lab-offline.html,packaging.json,build.txt} evidence/wave8-browser/; fi
+          cd evidence/wave8-browser
+          find . -type f ! -name evidence.sha256 -print0 | sort -z | xargs -0 sha256sum > evidence.sha256
+      - name: Upload build diagnostic
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: balance-lab-wave8d-build-${{ github.run_id }}
+          path: evidence/wave8-browser/
+          if-no-files-found: error
+          retention-days: 14
+
+  qualification-authorization:
+    if: github.event_name == 'workflow_dispatch' && inputs.qualification_stage != 'wave2'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Validate explicit private owner dispatch before checkout
+        env:
+          STAGE: ${{ inputs.qualification_stage }}
+          CANDIDATE: ${{ inputs.candidate_sha }}
+          DECISION: ${{ inputs.decision }}
+          OWNER: ${{ github.repository_owner }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          PRIVATE_REPO: ${{ github.event.repository.private }}
+        run: |
+          set -euo pipefail
+          test "$PRIVATE_REPO" = true
+          test "$GITHUB_ACTOR" = "$OWNER"
+          test "$TRIGGERING_ACTOR" = "$OWNER"
+          test "$GITHUB_REF" = refs/heads/wave3a/pid-kernel
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$STAGE" = runtime-reference || test "$STAGE" = classical-full
+          [[ "$CANDIDATE" =~ ^[a-f0-9]{40}$ ]]
+          test "$CANDIDATE" = "$GITHUB_SHA"
+          test -n "${DECISION//[[:space:]]/}"
+          test "${#DECISION}" -le 2000
+          mkdir -p evidence/qualification-authorization
+          python - <<'PY'
+          import json,os,pathlib
+          e=os.environ
+          data={'schema':'BL.PRIVATE.CAMPAIGN.AUTHORIZATION.1','stage':e['STAGE'],'checkout':e['CANDIDATE'],'owner':e['OWNER'],'decision':e['DECISION'],'runId':e['GITHUB_RUN_ID'],'runAttempt':e['GITHUB_RUN_ATTEMPT'],'releaseAuthorized':False,'lockedTestAuthorized':False,'gates':'OPEN'}
+          pathlib.Path('evidence/qualification-authorization/authorization.json').write_text(json.dumps(data,indent=2)+'\n')
+          PY
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify exact checkout and frozen qualification inputs
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python - <<'PY'
+          import csv,hashlib,json,pathlib,subprocess
+          def read(p):return pathlib.Path(p).read_bytes()
+          def sha(b):return hashlib.sha256(b).hexdigest()
+          record='docs/ADOPTED_BASELINE.json'
+          assert read(record)==subprocess.check_output(['git','show','460eecac567b12cb5bd76448bf527a1b1c4ba9bf:'+record])
+          b=json.loads(read(record))
+          for item in b['owners']:
+              assert sha(read(item['path']))==item['sha256']
+          for item in b['planning']:
+              assert sha(subprocess.check_output(['git','show',b['snapshot']['commitSha']+':'+item['path']]))==item['sha256']
+          for file,key in [('package-lock.json','npmLockSha256'),('research/requirements.lock.txt','pythonLockSha256')]:
+              assert sha(read(file))==b['toolchain'][key]
+          manifest={r['path'] for r in csv.DictReader(pathlib.Path('docs/BL_FILE_BUILD_MANIFEST.csv').open())}
+          actual={x for x in subprocess.check_output(['git','ls-files','-z']).decode().split('\x00') if x}
+          assert actual<=manifest
+          assert not any(pathlib.Path('models',x).exists() for x in ('ml-params.json','simple-regression.json','ml-manifest.json'))
+          PY
+      - name: Preserve private campaign authorization
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: balance-lab-qualification-authorization-${{ github.run_id }}-${{ github.run_attempt }}
+          path: evidence/qualification-authorization/
+          retention-days: 30
+          if-no-files-found: warn
+
+  wave4-campaign:
+    needs: qualification-authorization
+    if: github.event_name == 'workflow_dispatch' && inputs.qualification_stage == 'runtime-reference'
+    strategy:
+      fail-fast: false
+      matrix:
+        period: [5000, 10000, 25000, 50000]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22.23.5'
+          package-manager-cache: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: '3.13.18'
+          check-latest: false
+      - name: Install frozen environments
+        id: install
+        run: |
+          set -euo pipefail
+          mkdir -p evidence/wave4-campaign
+          git rev-parse HEAD > evidence/wave4-campaign/commit.txt
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          npm ci --ignore-scripts --strict-peer-deps --engine-strict --no-audit --no-fund
+          python -m venv .venv
+          .venv/bin/python -m pip install --require-hashes --only-binary=:all: -r research/requirements.lock.txt
+          .venv/bin/python -m pip check
+      - name: Generate independent dense DOP853 oracle shard
+        id: oracle
+        env:
+          PERIOD_US: ${{ matrix.period }}
+        run: |
+          set -euo pipefail
+          PYTHONPATH=research .venv/bin/python research/generate_reference.py --full --period "$PERIOD_US" --output evidence/wave4-campaign/reference.json 2>&1 | tee evidence/wave4-campaign/oracle-generation.txt
+          python - <<'PY'
+          import hashlib,json,pathlib,os
+          o=json.loads(pathlib.Path('evidence/wave4-campaign/reference.json').read_bytes())
+          assert o['scope']=='full-shard' and o['period']==int(os.environ['PERIOD_US']) and len(o['cases'])==43
+          expected={'reference_physics.py','reference_control.py','reference_runtime.py','generate_reference.py'}
+          assert set(o['sourceHashes'])==expected
+          for name,digest in o['sourceHashes'].items():
+              assert hashlib.sha256(pathlib.Path('research',name).read_bytes()).hexdigest()==digest
+          PY
+      - name: Compare all three integration profiles, retain failures
+        if: always() && steps.install.outcome == 'success' && (steps.oracle.outcome == 'success' || steps.oracle.outcome == 'failure')
+        run: |
+          set -euo pipefail
+          test -s evidence/wave4-campaign/reference.json
+          cp tests/fixtures/reference.json evidence/wave4-campaign/committed-smoke.json
+          trap 'cp evidence/wave4-campaign/committed-smoke.json tests/fixtures/reference.json' EXIT
+          cp evidence/wave4-campaign/reference.json tests/fixtures/reference.json
+          npm test -- tests/integration/reference.test.ts --reporter=verbose 2>&1 | tee evidence/wave4-campaign/comparison.txt
+          test "$(grep -c 'BL_REFERENCE_RESULT {' evidence/wave4-campaign/comparison.txt)" = 129
+      - name: Hash all actual shard evidence
+        if: always()
+        run: |
+          set -euo pipefail
+          mkdir -p evidence/wave4-campaign
+          cd evidence/wave4-campaign
+          find . -maxdepth 1 -type f ! -name evidence.sha256 -print0 | sort -z | xargs -0 sha256sum > evidence.sha256
+      - name: Upload independent reference and comparison evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: balance-lab-campaign-${{ matrix.period }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: evidence/wave4-campaign/
+          if-no-files-found: error
+          retention-days: 30
+
+  wave5f-high-gain-diagnostic:
+    # Mandatory forensic regression on trusted private development PRs; no full campaign on PR.
+    needs: qualification-authorization
+    if: always() && github.event.repository.private && ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'wave3a/pid-kernel') || (github.event_name == 'workflow_dispatch' && inputs.qualification_stage == 'runtime-reference' && needs.qualification-authorization.result == 'success'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: '3.13.18'
+          check-latest: false
+      - name: Retain independently refined high-gain trajectories, fail on disagreement
+        run: |
+          set -euo pipefail
+          mkdir -p evidence/high-gain
+          git rev-parse HEAD > evidence/high-gain/commit.txt
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python -m venv .venv
+          .venv/bin/python -m pip install --require-hashes --only-binary=:all: -r research/requirements.lock.txt
+          PYTHONPATH=research .venv/bin/python research/generate_reference.py --high-gain-refinement --output evidence/high-gain/refinement.json
+      - name: Independent Decimal precision, held replay and perturbation diagnostic
+        if: always()
+        run: |
+          set -euo pipefail
+          test -s evidence/high-gain/refinement.json
+          PYTHONPATH=research .venv/bin/python research/generate_reference.py --precision-input evidence/high-gain/refinement.json --precision-fixture evidence/high-gain/precision-fixture.json --output evidence/high-gain/precision.json
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        if: always()
+        with:
+          node-version: '22.23.5'
+          package-manager-cache: false
+      - name: Actual production RK4 closed-loop, held-command and restart diagnostic
+        if: always()
+        run: |
+          set -euo pipefail
+          test -s evidence/high-gain/precision-fixture.json
+          npm ci --ignore-scripts --strict-peer-deps --engine-strict --no-audit --no-fund
+          npm run typecheck
+          cp tests/fixtures/reference.json /tmp/balance-lab-original-reference.json
+          trap 'cp /tmp/balance-lab-original-reference.json tests/fixtures/reference.json' EXIT
+          cp evidence/high-gain/precision-fixture.json tests/fixtures/reference.json
+          NO_COLOR=1 npm test -- tests/integration/reference.test.ts --reporter=verbose > evidence/high-gain/production-diagnostic.txt 2>&1
+          python - <<'PY'
+          import json,pathlib,re,math
+          root=pathlib.Path('evidence/high-gain')
+          # Vitest may prefix stdout with ANSI SGR even when redirected. Remove only SGR.
+          lines=[re.sub(r'\x1b\[[0-9;]*m','',line) for line in (root/'production-diagnostic.txt').read_text().splitlines()]
+          rows=[json.loads(line.removeprefix('BL_PRECISION_RESULT ')) for line in lines if line.startswith('BL_PRECISION_RESULT ')]
+          assert sorted((r['case'],r['hmaxUs']) for r in rows)==[(i,h) for i in range(2) for h in (250,500,1000)]
+          fixture=json.loads((root/'precision-fixture.json').read_bytes())
+          summary=[]
+          for row in rows:
+              ref=fixture['cases'][row['case']]['result'];held=fixture['cases'][row['case']]['heldReplay']
+              grid={v[0]:v[1:] for v in ref['grid']}
+              assert row['diagnosticOnly'] is True and row['qualificationPass'] is False
+              assert [v[0] for v in row['grid']]==[v[0] for v in ref['grid'] if v[0]<=row['terminal']['tS']]
+              assert [v[0] for v in row['heldStates']]==[v[0] for v in held['grid']]
+              assert [v['tUs'] for v in row['commands']]==[v['tUs'] for v in ref['commands'] if v['tUs']/1e6<row['terminal']['tS']]
+              assert [v['tUs'] for v in row['transactions']]==[v['tUs'] for v in row['local']]==[v['tUs'] for v in ref['commands']]
+              maxima=[max(abs(v[j+1]-grid[v[0]][j]) for v in row['grid']) for j in range(2)]
+              first_state=next((v[0] for v in row['grid'] if abs(v[1]-grid[v[0]][0])>1e-4 or abs(v[2]-grid[v[0]][1])>1e-3),None)
+              cmds={v['tUs']:v for v in ref['commands']}
+              parity=[max(abs(v[k]-cmds[v['tUs']][k]) for v in row['transactions']) for k in ('raw','applied','next')]
+              branches=sum(v['branch']!=cmds[v['tUs']]['branch'] or v['clipped']!=cmds[v['tUs']]['clipped'] for v in row['transactions'])
+              held_max=[max(abs(v[j+1]-w[j+1]) for v,w in zip(row['heldStates'],held['grid'])) for j in range(2)]
+              cmd_max=[max(abs(v[k]-cmds[v['tUs']][k]) for v in row['commands']) for k in ('raw','applied','integral')]
+              limits={'raw':.02,'applied':.02,'integral':.002}
+              first_cmd=next((v['tUs'] for v in row['commands'] if any(abs(v[k]-cmds[v['tUs']][k])>limit for k,limit in limits.items())),None)
+              branch_rows=[dict(tUs=v['tUs'],candidate=v['branch'],reference=cmds[v['tUs']]['branch'],candidateClipped=v['clipped'],referenceClipped=cmds[v['tUs']]['clipped'],nearCap=abs(abs(cmds[v['tUs']]['raw'])-12)<=.02) for v in row['commands'] if v['branch']!=cmds[v['tUs']]['branch'] or v['clipped']!=cmds[v['tUs']]['clipped']]
+              replay_outside=next((v[0] for v in row['heldStates'] if abs(v[1])>=math.pi/2),None)
+              summary.append(dict(case=row['case'],hmaxUs=row['hmaxUs'],actualGrid=len(row['grid']),actualCommands=len(row['commands']),terminal=row['terminal'],closedLoopMaxima=maxima,firstStateToleranceViolationS=first_state,commandMaxima=cmd_max,firstCommandToleranceViolationUs=first_cmd,branchDisagreements=branch_rows,heldMaxima=held_max,heldReplayFirstOutsidePhysicalDomainS=replay_outside,heldReplayScope='UNTERMINATED_DIAGNOSTIC_NOT_PHYSICAL_RUN',localMaxima=[max(x[k] for x in row['local']) for k in ('thetaError','omegaError')],sameInputTransactionMaxima=parity,sameInputBranchDifferences=branches,qualificationPass=False))
+          (root/'production-diagnostic.json').write_text(json.dumps(dict(diagnosticOnly=True,qualificationPass=False,rows=rows,summary=summary),allow_nan=False,separators=(',',':'))+'\n')
+          print(json.dumps(summary))
+          PY
+      - name: Hash actual high-gain evidence including scientific failure
+        if: always()
+        run: |
+          set -euo pipefail
+          mkdir -p evidence/high-gain
+          cd evidence/high-gain
+          find . -maxdepth 1 -type f ! -name evidence.sha256 -print0 | sort -z | xargs -0 -r sha256sum > evidence.sha256
+      - name: Upload unresolved diagnostic regardless of outcome
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: balance-lab-high-gain-refinement-${{ github.run_id }}
+          path: evidence/high-gain/
+          retention-days: 30
+
+  wave5f-classical:
+    needs: qualification-authorization
+    if: github.event_name == 'workflow_dispatch' && inputs.qualification_stage == 'classical-full'
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        period: [5000,10000,25000,50000]
+        shard: [0,1,2,3,4]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22.23.5'
+          package-manager-cache: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: '3.13.18'
+          check-latest: false
+      - name: Execute registered shard and retain raw accepted traces
+        env:
+          BENCHMARK_DIR: evidence/classical
+          BENCHMARK_MODE: full
+          PERIOD_US: ${{ matrix.period }}
+          SHARD: ${{ matrix.shard }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$BENCHMARK_DIR"
+          git rev-parse HEAD > "$BENCHMARK_DIR/commit.txt"
+          npm ci --ignore-scripts --strict-peer-deps --engine-strict --no-audit --no-fund
+          npm run typecheck
+          ./node_modules/.bin/tsc --noEmit false --outDir .qualification-build
+          cat > .qualification-build/run.mjs <<'JS'
+          import fs from 'node:fs';
+          import {gzipSync} from 'node:zlib';
+          import {execFileSync} from 'node:child_process';
+          import {validateFixedDesign} from './src/control/fixedDesign.js';
+          import {cases,diagnostics,classicalShard,PERIODS} from './src/qualification/scenarios.js';
+          import {makeIdentity,runClassicalCase,runDiagnostic} from './src/qualification/classical.js';
+          import {classicalReport,inspectShard} from './src/qualification/report.js';
+          import {createHash} from 'node:crypto';
+          const dir=process.env.BENCHMARK_DIR;
+          fs.mkdirSync(dir+'/traces',{recursive:true});
+          const sha=b=>createHash('sha256').update(b).digest('hex');
+          const canonical=v=>JSON.stringify(v===null||typeof v!=='object'?v:Array.isArray(v)?v.map(x=>JSON.parse(canonical(x))):Object.fromEntries(Object.keys(v).sort().map(k=>[k,JSON.parse(canonical(v[k]))])));
+          const git=(...a)=>execFileSync('git',a,{maxBuffer:8*1024*1024});
+          const checkout=git('rev-parse','HEAD').toString().trim();
+          if(checkout!==process.env.GITHUB_SHA)throw Error('Checkout identity mismatch');
+          const bytes=fs.readFileSync('models/fixed-minimax.json'),admitted=validateFixedDesign(bytes);
+          if(!admitted.ok)throw Error(admitted.detail);
+          const fixed=admitted.value,base=fs.readFileSync('docs/ADOPTED_BASELINE.json'),record=JSON.parse(base);
+          const excluded=new Set(['docs/ADOPTED_BASELINE.json','docs/BL_FILE_BUILD_MANIFEST.csv','docs/BL_MASTER_BUILD_CHECKLIST.md']);
+          const source=git('ls-files','-z').toString().split('\0').filter(Boolean).sort().filter(p=>!excluded.has(p)).map(path=>({path,sha256:sha(fs.readFileSync(path))}));
+          git('diff','--quiet','HEAD','--');
+          const artifactManifestSha256=sha(canonical({domain:'BL.PRIVATE.CLASSICAL_CANDIDATE.1',fixedDigest:sha(bytes),learned:null}));
+          const build=sha(canonical({domain:'BL.WAVE8.CANDIDATE.1',sourceTreeDigest:sha(canonical(source)),baselineManifestSha256:sha(base),dependencyLockDigest:sha(canonical({npm:sha(fs.readFileSync('package-lock.json')),python:sha(fs.readFileSync('research/requirements.lock.txt')),toolchain:record.toolchain})),artifactManifestSha256}));
+          const identity=makeIdentity(build,artifactManifestSha256,fixed);
+          if(checkout!==fs.readFileSync(dir+'/commit.txt','utf8').trim())throw Error('Wrong recorded checkout');
+          const all=cases(),mode=process.env.BENCHMARK_MODE;
+          let plan=[],diag=[],period=null,shard=null;
+          if(mode==='smoke')plan=PERIODS.map(t=>all.find(c=>c.tsUs===t&&c.dataset==='PRIMARY'));
+          else if(mode==='diagnostics'){const d=diagnostics();if(!d.ok)throw Error(d.detail);diag=d.value;}
+          else if(mode==='full'){period=Number(process.env.PERIOD_US);shard=Number(process.env.SHARD);plan=classicalShard(period,shard);}
+          else throw Error('Unknown qualification mode');
+          const binding={checkout,runId:process.env.GITHUB_RUN_ID,runAttempt:process.env.GITHUB_RUN_ATTEMPT,mode,period,shard};
+          fs.writeFileSync(dir+'/plan.json',JSON.stringify({binding,identity,all,selected:plan,diagnostics:diag}));
+          fs.writeFileSync(dir+'/rows.jsonl','');
+          const rows=[],traceDigests={};
+          const sink=async(row,trace)=>{
+            if(trace&&row.traceRef){
+              const h=trace.header,re=h.resolvedExperiment;
+              if(h.requestId!==row.caseId||h.requestHash!==row.requestHash||h.reproductionHash!==row.reproductionHash||re.engineBuildId!==identity.engineBuildId||re.artifactManifestSha256!==identity.artifactManifestSha256||trace.terminal.reason!==row.terminalReason||trace.terminal.tS!==row.tEndS||row.traceRef!=='traces/'+row.caseId+'-'+h.laneId+'.json.gz'||Object.hasOwn(traceDigests,row.traceRef))throw Error('Trace ownership mismatch');
+              const wire={...trace,states:Array.from(trace.states),segments:Array.from(trace.segments),commandNumbers:Array.from(trace.commandNumbers),commandFlags:Array.from(trace.commandFlags)};
+              const compressed=gzipSync(JSON.stringify(wire),{level:1});
+              fs.writeFileSync(dir+'/'+row.traceRef,compressed,{flag:'wx'});
+              traceDigests[row.traceRef]=sha(compressed);
+            }
+            fs.appendFileSync(dir+'/rows.jsonl',JSON.stringify(row)+'\n');rows.push(row);
+            console.log(JSON.stringify({caseId:row.caseId,source:row.sourceId,terminal:row.terminalReason,analysis:row.analysisStatus,diagnostic:row.diagnostic}));
+          };
+          let stopped=false,completed=false;
+          process.on('SIGTERM',()=>{stopped=true;});const hooks={cancelled:()=>stopped};
+          try{
+            for(const c of plan){if(stopped)break;await runClassicalCase(c,identity,fixed,sink,hooks);}
+            for(const d of diag){if(stopped)break;await runDiagnostic(d,identity,fixed,sink,hooks);}
+            completed=!stopped;
+          }finally{
+            const raw=fs.readFileSync(dir+'/rows.jsonl');
+            const envelope={schema:'BL.CLASSICAL.SHARD.1',binding,identity,rowsSha256:sha(raw),rowCount:rows.length,traceDigests,completed};
+            fs.writeFileSync(dir+'/shard.json',JSON.stringify(envelope,null,2));
+            const check=inspectShard(envelope,raw,binding,identity,plan,diag),issues=[...check.issues];
+            for(const [ref,digest] of Object.entries(traceDigests))if(sha(fs.readFileSync(dir+'/'+ref))!==digest)issues.push('Trace bytes mismatch '+ref);
+            const report=classicalReport(plan,rows.filter(r=>r.dataset==='PRIMARY'||r.dataset==='COVERAGE'),identity);
+            fs.writeFileSync(dir+'/report.json',JSON.stringify({...report,selectedOnly:true,fullCampaignPass:false,diagnosticPlanned:diag.length,diagnosticActual:rows.length-report.actual,shardIssues:issues,stopped}));
+            if(issues.length)process.exitCode=2;
+          }
+          JS
+          timeout --signal=TERM --kill-after=2m 200m node .qualification-build/run.mjs 2>&1 | tee "$BENCHMARK_DIR/run.txt"
+      - name: Independent nonlinear and observed-window metric parity for all registered rows
+        if: always()
+        run: |
+          set -euo pipefail
+          test -s evidence/classical/rows.jsonl
+          python -m venv .venv
+          .venv/bin/python -m pip install --require-hashes --only-binary=:all: -r research/requirements.lock.txt
+          .venv/bin/python -m pip check
+          PYTHONPATH=research .venv/bin/python research/reference_metrics.py --benchmark-rows evidence/classical/rows.jsonl --output evidence/classical/independent.jsonl
+      - name: Hash compact accounting evidence
+        if: always()
+        run: |
+          set -euo pipefail
+          mkdir -p evidence/classical
+          cd evidence/classical
+          for file in plan.json rows.jsonl report.json commit.txt shard.json independent.jsonl; do
+            if test -f "$file"; then sha256sum "$file"; fi
+          done > accounting.sha256
+      - name: Preserve hashes and raw rows on failure
+        if: always()
+        run: |
+          set -euo pipefail
+          mkdir -p evidence/classical
+          cd evidence/classical
+          find . -type f ! -name evidence.sha256 -print0 | sort -z | xargs -0 sha256sum > evidence.sha256
+      - name: Archive shard accounting separately for aggregation
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: balance-lab-qualification-rows-${{ matrix.period }}-${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            evidence/classical/plan.json
+            evidence/classical/rows.jsonl
+            evidence/classical/report.json
+            evidence/classical/commit.txt
+            evidence/classical/shard.json
+            evidence/classical/independent.jsonl
+            evidence/classical/accounting.sha256
+          retention-days: 14
+          if-no-files-found: error
+      - name: Archive actual shard rows and traces
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: balance-lab-classical-${{ matrix.period }}-${{ matrix.shard }}-${{ github.run_id }}
+          path: evidence/classical/
+          retention-days: 7
+
+  wave5f-diagnostics:
+    needs: qualification-authorization
+    if: github.event_name == 'workflow_dispatch' && inputs.qualification_stage == 'classical-full'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22.23.5'
+          package-manager-cache: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: '3.13.18'
+          check-latest: false
+      - name: Execute all registered supplementary cases
+        env:
+          BENCHMARK_DIR: evidence/classical-diagnostics
+          BENCHMARK_MODE: diagnostics
+        run: |
+          set -euo pipefail
+          mkdir -p "$BENCHMARK_DIR"
+          git rev-parse HEAD > "$BENCHMARK_DIR/commit.txt"
+          npm ci --ignore-scripts --strict-peer-deps --engine-strict --no-audit --no-fund
+          ./node_modules/.bin/tsc --noEmit false --outDir .qualification-build
+          cat > .qualification-build/run.mjs <<'JS'
+          import fs from 'node:fs';
+          import {gzipSync} from 'node:zlib';
+          import {execFileSync} from 'node:child_process';
+          import {validateFixedDesign} from './src/control/fixedDesign.js';
+          import {cases,diagnostics,classicalShard,PERIODS} from './src/qualification/scenarios.js';
+          import {makeIdentity,runClassicalCase,runDiagnostic} from './src/qualification/classical.js';
+          import {classicalReport,inspectShard} from './src/qualification/report.js';
+          import {createHash} from 'node:crypto';
+          const dir=process.env.BENCHMARK_DIR;
+          fs.mkdirSync(dir+'/traces',{recursive:true});
+          const sha=b=>createHash('sha256').update(b).digest('hex');
+          const canonical=v=>JSON.stringify(v===null||typeof v!=='object'?v:Array.isArray(v)?v.map(x=>JSON.parse(canonical(x))):Object.fromEntries(Object.keys(v).sort().map(k=>[k,JSON.parse(canonical(v[k]))])));
+          const git=(...a)=>execFileSync('git',a,{maxBuffer:8*1024*1024});
+          const checkout=git('rev-parse','HEAD').toString().trim();
+          if(checkout!==process.env.GITHUB_SHA)throw Error('Checkout identity mismatch');
+          const bytes=fs.readFileSync('models/fixed-minimax.json'),admitted=validateFixedDesign(bytes);
+          if(!admitted.ok)throw Error(admitted.detail);
+          const fixed=admitted.value,base=fs.readFileSync('docs/ADOPTED_BASELINE.json'),record=JSON.parse(base);
+          const excluded=new Set(['docs/ADOPTED_BASELINE.json','docs/BL_FILE_BUILD_MANIFEST.csv','docs/BL_MASTER_BUILD_CHECKLIST.md']);
+          const source=git('ls-files','-z').toString().split('\0').filter(Boolean).sort().filter(p=>!excluded.has(p)).map(path=>({path,sha256:sha(fs.readFileSync(path))}));
+          git('diff','--quiet','HEAD','--');
+          const artifactManifestSha256=sha(canonical({domain:'BL.PRIVATE.CLASSICAL_CANDIDATE.1',fixedDigest:sha(bytes),learned:null}));
+          const build=sha(canonical({domain:'BL.WAVE8.CANDIDATE.1',sourceTreeDigest:sha(canonical(source)),baselineManifestSha256:sha(base),dependencyLockDigest:sha(canonical({npm:sha(fs.readFileSync('package-lock.json')),python:sha(fs.readFileSync('research/requirements.lock.txt')),toolchain:record.toolchain})),artifactManifestSha256}));
+          const identity=makeIdentity(build,artifactManifestSha256,fixed);
+          if(checkout!==fs.readFileSync(dir+'/commit.txt','utf8').trim())throw Error('Wrong recorded checkout');
+          const all=cases(),mode=process.env.BENCHMARK_MODE;
+          let plan=[],diag=[],period=null,shard=null;
+          if(mode==='smoke')plan=PERIODS.map(t=>all.find(c=>c.tsUs===t&&c.dataset==='PRIMARY'));
+          else if(mode==='diagnostics'){const d=diagnostics();if(!d.ok)throw Error(d.detail);diag=d.value;}
+          else if(mode==='full'){period=Number(process.env.PERIOD_US);shard=Number(process.env.SHARD);plan=classicalShard(period,shard);}
+          else throw Error('Unknown qualification mode');
+          const binding={checkout,runId:process.env.GITHUB_RUN_ID,runAttempt:process.env.GITHUB_RUN_ATTEMPT,mode,period,shard};
+          fs.writeFileSync(dir+'/plan.json',JSON.stringify({binding,identity,all,selected:plan,diagnostics:diag}));
+          fs.writeFileSync(dir+'/rows.jsonl','');
+          const rows=[],traceDigests={};
+          const sink=async(row,trace)=>{
+            if(trace&&row.traceRef){
+              const h=trace.header,re=h.resolvedExperiment;
+              if(h.requestId!==row.caseId||h.requestHash!==row.requestHash||h.reproductionHash!==row.reproductionHash||re.engineBuildId!==identity.engineBuildId||re.artifactManifestSha256!==identity.artifactManifestSha256||trace.terminal.reason!==row.terminalReason||trace.terminal.tS!==row.tEndS||row.traceRef!=='traces/'+row.caseId+'-'+h.laneId+'.json.gz'||Object.hasOwn(traceDigests,row.traceRef))throw Error('Trace ownership mismatch');
+              const wire={...trace,states:Array.from(trace.states),segments:Array.from(trace.segments),commandNumbers:Array.from(trace.commandNumbers),commandFlags:Array.from(trace.commandFlags)};
+              const compressed=gzipSync(JSON.stringify(wire),{level:1});
+              fs.writeFileSync(dir+'/'+row.traceRef,compressed,{flag:'wx'});
+              traceDigests[row.traceRef]=sha(compressed);
+            }
+            fs.appendFileSync(dir+'/rows.jsonl',JSON.stringify(row)+'\n');rows.push(row);
+            console.log(JSON.stringify({caseId:row.caseId,source:row.sourceId,terminal:row.terminalReason,analysis:row.analysisStatus,diagnostic:row.diagnostic}));
+          };
+          let stopped=false,completed=false;
+          process.on('SIGTERM',()=>{stopped=true;});const hooks={cancelled:()=>stopped};
+          try{
+            for(const c of plan){if(stopped)break;await runClassicalCase(c,identity,fixed,sink,hooks);}
+            for(const d of diag){if(stopped)break;await runDiagnostic(d,identity,fixed,sink,hooks);}
+            completed=!stopped;
+          }finally{
+            const raw=fs.readFileSync(dir+'/rows.jsonl');
+            const envelope={schema:'BL.CLASSICAL.SHARD.1',binding,identity,rowsSha256:sha(raw),rowCount:rows.length,traceDigests,completed};
+            fs.writeFileSync(dir+'/shard.json',JSON.stringify(envelope,null,2));
+            const check=inspectShard(envelope,raw,binding,identity,plan,diag),issues=[...check.issues];
+            for(const [ref,digest] of Object.entries(traceDigests))if(sha(fs.readFileSync(dir+'/'+ref))!==digest)issues.push('Trace bytes mismatch '+ref);
+            const report=classicalReport(plan,rows.filter(r=>r.dataset==='PRIMARY'||r.dataset==='COVERAGE'),identity);
+            fs.writeFileSync(dir+'/report.json',JSON.stringify({...report,selectedOnly:true,fullCampaignPass:false,diagnosticPlanned:diag.length,diagnosticActual:rows.length-report.actual,shardIssues:issues,stopped}));
+            if(issues.length)process.exitCode=2;
+          }
+          JS
+          timeout --signal=TERM --kill-after=2m 150m node .qualification-build/run.mjs 2>&1 | tee "$BENCHMARK_DIR/run.txt"
+      - name: Independent nonlinear and observed-window metric parity for all registered rows
+        if: always()
+        run: |
+          set -euo pipefail
+          test -s evidence/classical-diagnostics/rows.jsonl
+          python -m venv .venv
+          .venv/bin/python -m pip install --require-hashes --only-binary=:all: -r research/requirements.lock.txt
+          .venv/bin/python -m pip check
+          PYTHONPATH=research .venv/bin/python research/reference_metrics.py --benchmark-rows evidence/classical-diagnostics/rows.jsonl --output evidence/classical-diagnostics/independent.jsonl
+      - name: Hash compact accounting evidence
+        if: always()
+        run: |
+          set -euo pipefail
+          mkdir -p evidence/classical-diagnostics
+          cd evidence/classical-diagnostics
+          for file in plan.json rows.jsonl report.json commit.txt shard.json independent.jsonl; do
+            if test -f "$file"; then sha256sum "$file"; fi
+          done > accounting.sha256
+      - name: Hash supplementary evidence
+        if: always()
+        run: |
+          set -euo pipefail
+          mkdir -p evidence/classical-diagnostics
+          cd evidence/classical-diagnostics
+          find . -type f ! -name evidence.sha256 -print0 | sort -z | xargs -0 sha256sum > evidence.sha256
+      - name: Archive supplementary compact accounting evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: balance-lab-qualification-rows-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            evidence/classical-diagnostics/plan.json
+            evidence/classical-diagnostics/rows.jsonl
+            evidence/classical-diagnostics/report.json
+            evidence/classical-diagnostics/commit.txt
+            evidence/classical-diagnostics/shard.json
+            evidence/classical-diagnostics/independent.jsonl
+            evidence/classical-diagnostics/accounting.sha256
+          if-no-files-found: error
+          retention-days: 14
+      - name: Archive supplementary evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: balance-lab-classical-diagnostics-${{ github.run_id }}
+          path: evidence/classical-diagnostics/
+          retention-days: 7
+
+  wave5f-aggregate:
+    needs: [qualification-authorization, wave5f-classical, wave5f-diagnostics]
+    if: always() && github.event_name == 'workflow_dispatch' && inputs.qualification_stage == 'classical-full' && needs.qualification-authorization.result == 'success'
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22.23.5'
+          package-manager-cache: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: '3.13.18'
+          check-latest: false
+      - name: Aggregate exact same-run shard archives and reject incomplete evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          MAIN_JOB_RESULT: ${{ needs.wave5f-classical.result }}
+          DIAGNOSTIC_JOB_RESULT: ${{ needs.wave5f-diagnostics.result }}
+        run: |
+          set -euo pipefail
+          mkdir -p evidence/classical-aggregate/rows
+          npm ci --ignore-scripts --strict-peer-deps --engine-strict --no-audit --no-fund
+          ./node_modules/.bin/tsc --noEmit false --outDir .qualification-build
+          set +e
+          python - <<'PY' > evidence/classical-aggregate/download.txt 2>&1
+          import hashlib,json,os,pathlib,re,stat,subprocess,zipfile
+          root=pathlib.Path('evidence/classical-aggregate')
+          repo=os.environ['GITHUB_REPOSITORY'];run=os.environ['RUN_ID'];attempt=os.environ['RUN_ATTEMPT']
+          pages=json.loads(subprocess.check_output(['gh','api','--paginate','--slurp',f'repos/{repo}/actions/runs/{run}/artifacts?per_page=100']))
+          items=[a for page in pages for a in page['artifacts'] if a['name'].startswith('balance-lab-qualification-rows-') and a['name'].endswith(f'-{run}-{attempt}')]
+          (root/'artifact-metadata.json').write_text(json.dumps(items,indent=2)+'\n')
+          expected_names={f'balance-lab-qualification-rows-{t}-{s}-{run}-{attempt}' for t in (5000,10000,25000,50000) for s in range(5)}|{f'balance-lab-qualification-rows-diagnostics-{run}-{attempt}'}
+          issues=[];seen=set();validated=[]
+          members={'plan.json','rows.jsonl','report.json','commit.txt','shard.json','independent.jsonl','accounting.sha256'}
+          for a in items:
+              name=a['name']
+              try:
+                  assert name in expected_names and name not in seen,'unexpected or duplicate artifact'
+                  seen.add(name)
+                  assert a['expired'] is False and a['workflow_run']['id']==int(run) and a['workflow_run']['head_sha']==os.environ['GITHUB_SHA'],'wrong artifact run/checkout'
+                  digest=a['digest']
+                  assert isinstance(digest,str) and re.fullmatch(r'sha256:[a-f0-9]{64}',digest),'missing GitHub digest'
+                  assert 0<a['size_in_bytes']<=128*1024*1024,'archive size limit'
+                  archive=subprocess.check_output(['gh','api',f'repos/{repo}/actions/artifacts/{a["id"]}/zip'])
+                  assert len(archive)==a['size_in_bytes'] and 'sha256:'+hashlib.sha256(archive).hexdigest()==digest,'GitHub archive digest mismatch'
+                  import io
+                  with zipfile.ZipFile(io.BytesIO(archive)) as z:
+                      info=z.infolist();names=[x.filename for x in info]
+                      assert len(names)==len(set(names)) and set(names)<=members,'unexpected/duplicate member'
+                      assert sum(x.file_size for x in info)<=256*1024*1024,'expanded archive size limit'
+                      dst=root/'rows'/name;dst.mkdir(exist_ok=False)
+                      for x in info:
+                          assert not x.is_dir() and not stat.S_ISLNK(x.external_attr>>16) and not x.flag_bits&1,'invalid member type'
+                          (dst/x.filename).write_bytes(z.read(x))
+                  validated.append({'name':name,'id':a['id'],'sha256':digest})
+              except Exception as exc:
+                  issues.append({'name':name,'error':str(exc)})
+          issues.extend({'name':n,'error':'missing archive'} for n in sorted(expected_names-seen))
+          (root/'artifact-download-verification.json').write_text(json.dumps({'verified':validated,'issues':issues},indent=2)+'\n')
+          print(json.dumps({'verified':len(validated),'issues':issues}))
+          raise SystemExit(2 if issues else 0)
+          PY
+          download=$?
+          set -e
+          printf '%s\n' "$download" > evidence/classical-aggregate/download-exit.txt
+          git rev-parse HEAD > evidence/classical-aggregate/commit.txt
+          cat > .qualification-build/aggregate.mjs <<'JS'
+          import fs from 'node:fs';
+          import {createHash} from 'node:crypto';
+          import {execFileSync} from 'node:child_process';
+          import {validateFixedDesign} from './src/control/fixedDesign.js';
+          import {cases,diagnostics,classicalShard,PERIODS} from './src/qualification/scenarios.js';
+          import {makeIdentity} from './src/qualification/classical.js';
+          import {classicalReport,inspectShard} from './src/qualification/report.js';
+          const dir='evidence/classical-aggregate';
+          const sha=b=>createHash('sha256').update(b).digest('hex');
+          const canonical=v=>JSON.stringify(v===null||typeof v!=='object'?v:Array.isArray(v)?v.map(x=>JSON.parse(canonical(x))):Object.fromEntries(Object.keys(v).sort().map(k=>[k,JSON.parse(canonical(v[k]))])));
+          const git=(...a)=>execFileSync('git',a,{maxBuffer:8*1024*1024});
+          const checkout=git('rev-parse','HEAD').toString().trim();
+          if(checkout!==process.env.GITHUB_SHA)throw Error('Checkout identity mismatch');
+          const bytes=fs.readFileSync('models/fixed-minimax.json'),admitted=validateFixedDesign(bytes);
+          if(!admitted.ok)throw Error(admitted.detail);
+          const fixed=admitted.value,base=fs.readFileSync('docs/ADOPTED_BASELINE.json'),record=JSON.parse(base);
+          const excluded=new Set(['docs/ADOPTED_BASELINE.json','docs/BL_FILE_BUILD_MANIFEST.csv','docs/BL_MASTER_BUILD_CHECKLIST.md']);
+          const source=git('ls-files','-z').toString().split('\0').filter(Boolean).sort().filter(p=>!excluded.has(p)).map(path=>({path,sha256:sha(fs.readFileSync(path))}));
+          git('diff','--quiet','HEAD','--');
+          const artifactManifestSha256=sha(canonical({domain:'BL.PRIVATE.CLASSICAL_CANDIDATE.1',fixedDigest:sha(bytes),learned:null}));
+          const build=sha(canonical({domain:'BL.WAVE8.CANDIDATE.1',sourceTreeDigest:sha(canonical(source)),baselineManifestSha256:sha(base),dependencyLockDigest:sha(canonical({npm:sha(fs.readFileSync('package-lock.json')),python:sha(fs.readFileSync('research/requirements.lock.txt')),toolchain:record.toolchain})),artifactManifestSha256}));
+          const identity=makeIdentity(build,artifactManifestSha256,fixed);
+          const runId=process.env.RUN_ID,runAttempt=process.env.RUN_ATTEMPT;
+          const diag=diagnostics();if(!diag.ok)throw Error(diag.detail);
+          const expected=[...PERIODS.flatMap(period=>[0,1,2,3,4].map(shard=>({name:'balance-lab-qualification-rows-'+period+'-'+shard+'-'+runId+'-'+runAttempt,binding:{checkout,runId,runAttempt,mode:'full',period,shard},plan:classicalShard(period,shard),diagnostics:[]}))),{name:'balance-lab-qualification-rows-diagnostics-'+runId+'-'+runAttempt,binding:{checkout,runId,runAttempt,mode:'diagnostics',period:null,shard:null},plan:[],diagnostics:diag.value}];
+          const found=fs.readdirSync(dir+'/rows'),rows=[],diagnosticRows=[],issues=[],independentIssues=[],shards=[];
+          if(fs.readFileSync(dir+'/download-exit.txt','utf8').trim()!=='0')issues.push('Artifact download failed');
+          let independentMain=0,independentDiagnostics=0;
+          for(const x of expected){
+            const row={name:x.name,expected:x.plan.length*4+x.diagnostics.length,actual:0,issues:[]};shards.push(row);
+            if(!found.includes(x.name)){issues.push('Missing shard '+x.name);row.issues.push('Missing archive');continue;}
+            try{
+              const prefix=dir+'/rows/'+x.name+'/',required=['plan.json','rows.jsonl','report.json','commit.txt','shard.json','independent.jsonl','accounting.sha256'];
+              const names=fs.readdirSync(prefix).sort();
+              if(JSON.stringify(names)!==JSON.stringify([...required].sort()))throw Error('Missing or extra accounting file');
+              const get=p=>{const s=fs.lstatSync(prefix+p);if(!s.isFile()||s.isSymbolicLink())throw Error('Invalid evidence file');return fs.readFileSync(prefix+p);};
+              const sums=required.filter(p=>p!=='accounting.sha256').map(p=>sha(get(p))+'  '+p+'\n').join('');
+              if(sums!==get('accounting.sha256').toString())throw Error('Accounting bytes digest mismatch');
+              if(get('commit.txt').toString().trim()!==checkout)throw Error('Shard checkout mismatch');
+              const envelope=JSON.parse(get('shard.json')),plan=JSON.parse(get('plan.json')),summary=JSON.parse(get('report.json'));
+              if(canonical(plan.binding)!==canonical(x.binding)||canonical(plan.identity)!==canonical(identity)||canonical(plan.all)!==canonical(cases())||canonical(plan.selected)!==canonical(x.plan)||canonical(plan.diagnostics)!==canonical(x.diagnostics))throw Error('Preregistered shard plan mismatch');
+              const result=inspectShard(envelope,get('rows.jsonl'),x.binding,identity,x.plan,x.diagnostics);
+              row.actual=result.rows.length;row.issues.push(...result.issues);
+              if(summary.stopped!==false||!Array.isArray(summary.shardIssues)||summary.shardIssues.length)row.issues.push('Shard reported a failure');
+              (x.binding.mode==='full'?rows:diagnosticRows).push(...result.rows);
+              const independent=get('independent.jsonl').toString('utf8');
+              if(!independent.endsWith('\n'))throw Error('Incomplete independent report');
+              const refs=independent.split('\n').filter(Boolean).map(l=>JSON.parse(l));
+              const keys=result.rows.map(r=>r.caseId+':'+r.sourceId+':'+r.attempt),seen=refs.map(r=>r.caseId+':'+r.sourceId+':'+r.attempt);
+              if(JSON.stringify(seen)!==JSON.stringify(keys)||new Set(seen).size!==seen.length||refs.some(r=>r.status!=='PASS'||r.reference?.trajectoryPass!==true||r.reference?.candidateDenseParity?.length!==21||r.reference.candidateDenseParity.some(m=>m.passed!==true)))independentIssues.push('Independent parity missing, mismatched or failed '+x.name);
+              else if(x.binding.mode==='full')independentMain+=refs.length;
+              else independentDiagnostics+=refs.length;
+            }catch(e){row.issues.push(e instanceof Error?e.message:String(e));}
+            if(row.issues.length)issues.push(...row.issues.map(e=>x.name+': '+e));
+          }
+          for(const name of found)if(!expected.some(x=>x.name===name))issues.push('Unexpected shard '+name);
+          let report;
+          try{report=classicalReport(cases(),rows,identity);}catch(e){issues.push('Aggregate rejected malformed rows: '+String(e));report={planned:7920,actual:rows.length,pass:false};}
+          const registeredCampaignPass=report.pass&&issues.length===0&&independentIssues.length===0&&independentMain===7920&&independentDiagnostics===diag.value.length&&diagnosticRows.length===diag.value.length&&process.env.MAIN_JOB_RESULT==='success'&&process.env.DIAGNOSTIC_JOB_RESULT==='success';
+          fs.writeFileSync(dir+'/aggregate.json',JSON.stringify({...report,checkout,runId,runAttempt,shards,shardIssues:issues,independentIssues,diagnosticActual:diagnosticRows.length,diagnosticPlanned:diag.value.length,independentMain,independentDiagnostics,registeredCampaignPass,independentNonlinearObservedWindowVerified:independentMain===7920&&independentIssues.length===0,fullCampaignPass:false,fullWindowMetricAndTimingQualification:'NOT_ESTABLISHED',rawTraceArchiveVerification:'PRODUCER_CHECKS_ONLY',runtimeReferenceQualification:'SEPARATE_REQUIRED',priorWave4FailuresOpen:true,releaseAuthorized:false},null,2));
+          if(!registeredCampaignPass)process.exitCode=2;
+          JS
+          node .qualification-build/aggregate.mjs
+      - name: Upload aggregate report and accounting rows
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: balance-lab-classical-aggregate-${{ github.run_id }}
+          path: evidence/classical-aggregate/
+          retention-days: 30
