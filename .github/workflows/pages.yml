@@ -1,0 +1,23 @@
+name: Balance Lab Pages deployment authorization (blocked)
+on:
+  workflow_dispatch:
+    inputs:
+      candidate_sha:
+        description: Exact proposed release commit (not authorization)
+        required: true
+        type: string
+      qualification_sha256:
+        description: Proposed qualification evidence digest (not authorization)
+        required: true
+        type: string
+permissions: {}
+jobs:
+  authorization:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Refuse deployment before checkout or artifact access
+        run: |
+          set -euo pipefail
+          echo 'BLOCKED: no adopted release authorization; G0-G4 remain open'
+          exit 2
