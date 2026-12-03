@@ -2,7 +2,9 @@
 import {describe,it,expect} from 'vitest';
 import fixture from '../fixtures/reference.json';
 import type {Result,RunHeader,ExperimentConfig,Gains,ResolvedGain,AntiWindup,TraceStore} from '../../src/core/contracts.js';
-import {createPlant} from '../../src/physics/plant.js';
+import {createPlant,derivative} from '../../src/physics/plant.js';
+import {rk4Step} from '../../src/runtime/rk4.js';
+import {stepPid} from '../../src/control/pid.js';
 import {analyzeStability} from '../../src/control/stability.js';
 import {discreteDesign} from '../../src/control/gainDesign.js';
 import {searchFixedPeriod} from '../../src/control/fixedDesign.js';
@@ -11,7 +13,8 @@ import {sampleAt,pageCommands} from '../../src/runtime/traceStore.js';
 
 type ReferenceCommand={tUs:number;raw:number;applied:number;integral:number;next:number;branch:string;clipped:boolean;atLimit:boolean};
 type ReferenceResult={reason:'HORIZON_REACHED'|'TILT_LIMIT';time:number;sign:number|null;state:number[];grid:number[][];commands:ReferenceCommand[]};
-type ReferenceCase={config:{physical:number[];tick:number;source:string;mode:string;gains:number[]};result:ReferenceResult|null;diagnostic?:string;referenceConvergence?:{converged:boolean;referenceSteps:number[];issues:string[]}};
+type HeldReplay={grid:number[][];commands:ReferenceCommand[]};
+type ReferenceCase={heldReplay?:HeldReplay;config:{physical:number[];tick:number;source:string;mode:string;gains:number[]};result:ReferenceResult|null;diagnostic?:string;referenceConvergence?:{converged:boolean;referenceSteps:number[];issues:string[]}};
 const oracle=fixture as {schema:string;scope:string;period?:number|null;cases:ReferenceCase[]};
 const HASH='2'.repeat(64);
 function get<T>(r:Result<T>):T{if(!r.ok)throw Error(r.detail);return r.value;}
@@ -45,7 +48,39 @@ function compareCommands(t:TraceStore,r:ReferenceResult):void{
  }
 }
 function getCommands(t:TraceStore,offset:number){return get(pageCommands(t,offset,100)).records;}
-describe('Independent scientific reference campaign',()=>{
+// Separate diagnostic-only fixture: collect actual production evidence even when the
+// original DOP853 qualification fails. Never report qualification acceptance here.
+describe.skipIf(oracle.scope!=='precision-diagnostic')('High-precision production diagnostic',()=>{
+ for(const [i,c] of oracle.cases.entries())for(const step of [1000,500,250] as const)it('diagnostic '+i+' h='+step,async()=>{
+  if(!c.result||!c.heldReplay)throw Error('Missing diagnostic inputs');
+  const r=c.result,h=header(c,step,i),p=h.resolvedExperiment.plantDefinition,g=h.resolvedExperiment.resolvedLanes[0]!.gain.gains,actual=await runLane(h);
+  const t=actual.trace;if(!t)throw Error(actual.executionDiagnostic??'Missing trace');
+  const grid=r.grid.filter(v=>v[0]!<=t.terminal.tS).map(v=>[v[0]!,...get(sampleAt(t,v[0]!)).state]);
+  const commands=[];for(let offset=0;offset<t.counts.commandCount;offset+=100)for(const x of getCommands(t,offset)){
+   const a=x.transaction;commands.push({tUs:a.observation.timeUs,theta:a.observation.thetaRad,omega:a.observation.omegaRadS,raw:a.rawNm,applied:a.appliedNm,integral:a.xIBeforeNm,next:a.xINextProposedNm,branch:a.branch,clipped:a.clipped,atLimit:a.atLimit});
+  }
+  const local=[],transactions=[],replayGrid=c.heldReplay.grid;let heldState:[number,number]=[replayGrid[0]![1]!,replayGrid[0]![2]!];const heldStates=[[0,...heldState]];
+  const f=(x:readonly [number,number],u:number,d:number)=>derivative(p,x,u,d);
+  for(const cmd of c.heldReplay.commands){
+   const tick=cmd.tUs,dist=tick>=2500000&&tick<2750000?c.config.physical[3]!:0,initial=replayGrid[tick/1000]!,end=replayGrid[(tick+50000)/1000]!;
+   let x:readonly [number,number]=[initial[1]!,initial[2]!];
+   for(let offset=0;offset<50000;offset+=step){
+    x=get(rk4Step(f,x,step/1e6,cmd.applied,dist)).x1Trial;
+    heldState=[...get(rk4Step(f,heldState,step/1e6,cmd.applied,dist)).x1Trial];
+    if((offset+step)%1000===0)heldStates.push([(tick+offset+step)/1e6,...heldState]);
+   }
+   local.push({tUs:tick,thetaError:Math.abs(x[0]-end[1]!),omegaError:Math.abs(x[1]-end[2]!)});
+  }
+  for(const cmd of r.commands){
+   const s=r.grid[cmd.tUs/1000]!;
+   const a=get(stepPid({timeUs:cmd.tUs,thetaRad:s[1]!,omegaRadS:s[2]!,sensorProfileId:'BL.SENSOR.IDEAL_SAMPLE.1'},{xINm:cmd.integral},g,50000,12,'CONDITIONAL'));
+   transactions.push({tUs:cmd.tUs,theta:s[1],omega:s[2],integral:cmd.integral,raw:a.rawNm,applied:a.appliedNm,next:a.xINextProposedNm,branch:a.branch,clipped:a.clipped});
+  }
+  console.info('BL_PRECISION_RESULT '+JSON.stringify({case:i,hmaxUs:step,terminal:t.terminal,grid,commands,heldStates,local,transactions,diagnosticOnly:true,qualificationPass:false}));
+  expect(local.length).toBe(160);expect(transactions.length).toBe(160);expect(heldStates.length).toBe(8001);
+ },180000);
+});
+describe.skipIf(oracle.scope==='precision-diagnostic')('Independent scientific reference campaign',()=>{
  it('fixture scope and no missing oracle cases',()=>{
   expect(oracle.schema).toBe('BL.REFERENCE.CANDIDATE.1');
   expect(['smoke','dense-smoke','full','full-shard']).toContain(oracle.scope);

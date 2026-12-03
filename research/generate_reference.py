@@ -152,8 +152,63 @@ def high_gain_refinement():
         rows.append(dict(sign=sign,physical=[.55,.6,sign*8,d,12],tick=tick,gains=g,referenceSteps=[.00025,.000125],coarse=a,fine=b,localRho=float(max(abs(spectra(p,tick,g)[1]))),**comparison))
     return dict(schema="BL.REFERENCE.REFINEMENT.CANDIDATE.1",python=platform.python_version(),scipy=scipy.__version__,numpy=np.__version__,sourceHashes={name:hashlib.sha256((Path(__file__).resolve().parent/name).read_bytes()).hexdigest() for name in ("reference_physics.py","reference_control.py","reference_runtime.py","generate_reference.py")},rows=rows,passAll=len(rows)==2 and all(r["converged"] for r in rows))
 
+
+def precision_diagnostic(refinement,fixture_path):
+    """Diagnostic only: independent precision, perturbations, held replay and one-period restart.
+    The Taylor polynomial bound is not a rigorous remainder/event certificate.
+    Never use this result to satisfy the frozen DOP853 qualification.
+    """
+    import math
+    from decimal import Decimal as D,localcontext
+    from scipy.integrate import solve_ivp
+    from reference_runtime import decimal_high_gain,decimal_difference
+    def convert(r):
+        return dict(grid=[[round(t*1e6),str(D.from_float(x)),str(D.from_float(y))] for t,x,y in r['grid']],commands=[{**c,**{k:str(D.from_float(c[k])) for k in ('raw','applied','integral','next')}} for c in r['commands']])
+    if refinement.get('schema')!='BL.REFERENCE.REFINEMENT.CANDIDATE.1' or [r['sign'] for r in refinement['rows']]!=[1,-1]:raise ValueError('wrong signed diagnostic input')
+    rows=[];fixtures=[]
+    for row in refinement['rows']:
+        sign=row['sign']
+        if row['physical']!=[.55,.6,sign*8,sign*1.5,12] or row['tick']!=50000 or row['gains']!=[80.,120.,20.]:raise ValueError('wrong frozen high-gain fixture')
+        a=decimal_high_gain(sign,50,10000,32);b=decimal_high_gain(sign,80,5000,40);c=decimal_high_gain(sign,120,5000,48)
+        fixed=decimal_high_gain(sign,50,5000,40)
+        refinements=[decimal_difference(a,b),decimal_difference(b,c),decimal_difference(fixed,b)]
+        # Diagnostic self-consistency criterion, not a new scientific acceptance threshold.
+        consistent=all(D(v['maxTheta'])<D('1e-20') and D(v['maxOmega'])<D('1e-20') and v['branchDifferences']==0 for v in refinements)
+        held=[str(D.from_float(v['applied'])) for v in row['coarse']['commands']]
+        replay=decimal_high_gain(sign,80,5000,40,held=held)
+        held_error=decimal_difference(convert(row['coarse']),replay)
+        I=float(replay['parameters']['I']);G=float(replay['parameters']['G']);damp=float(replay['parameters']['b']);errors=[0.,0.];periods=[]
+        for cmd in row['coarse']['commands']:
+            t=cmd['tUs'];initial=replay['grid'][t//1000][1:];end=replay['grid'][(t+50000)//1000][1:]
+            u=cmd['applied'];d=sign*1.5 if 2500000<=t<2750000 else 0
+            sol=solve_ivp(lambda _,y:[y[1],(G*math.sin(y[0])-damp*y[1]+u+d)/I],(0,.05),list(map(float,initial)),method='DOP853',rtol=1e-12,atol=1e-13,max_step=.00025)
+            if not sol.success:raise ArithmeticError(sol.message)
+            e=[float(abs(float(x)-y)) for x,y in zip(end,sol.y[:,-1])];errors=[max(x,y) for x,y in zip(errors,e)];periods.append(dict(tUs=t,error=e))
+        perturbations=[]
+        for exponent in ('1e-16','1e-14','1e-12','1e-10','1e-8'):
+            for direction in ('','-'):
+                delta=direction+exponent;v=decimal_high_gain(sign,50,10000,32,perturbation=delta)
+                perturbations.append(dict(delta=delta,comparison=decimal_difference(v,c),trajectory=v))
+        exact=decimal_high_gain(sign,80,5000,40,exact_model=True)
+        rows.append(dict(sign=sign,profiles=[a,b,c,fixed],refinements=refinements,diagnosticConsistent=consistent,binary64={k:decimal_difference(convert(row[k]),c) for k in ('coarse','fine')},heldReplay=replay,heldStateDifference={k:held_error[k] for k in ('maxTheta','maxOmega','firstStateViolationUs')},restart=dict(maxTheta=errors[0],maxOmega=errors[1],periods=periods),perturbations=perturbations,exactModel=exact,exactModelDifference=decimal_difference(exact,c)))
+        # Float projection only for comparison against the actual production kernel, not a qualified oracle.
+        grid=[[t/1e6,float(x),float(y)] for t,x,y in c['grid']]
+        commands=[{**v,**{k:float(v[k]) for k in ('raw','applied','integral','next')},'atLimit':abs(float(v['applied']))==12} for v in c['commands']]
+        fixtures.append(dict(config=dict(physical=row['physical'],tick=50000,source='manual-high',mode='CONDITIONAL',gains=row['gains']),result=dict(reason='HORIZON_REACHED',time=8.,sign=None,state=grid[-1][1:],grid=grid,commands=commands),heldReplay=dict(grid=[[t/1e6,float(x),float(y)] for t,x,y in replay['grid']],commands=row['coarse']['commands'])))
+    with localcontext() as ctx:
+        ctx.prec=140
+        symmetry=[str(max(abs(D(x[j])+D(y[j])) for x,y in zip(rows[0]['profiles'][2]['grid'],rows[1]['profiles'][2]['grid']))) for j in (1,2)]
+    fixture_path.write_text(json.dumps(dict(schema='BL.REFERENCE.CANDIDATE.1',scope='precision-diagnostic',cases=fixtures),allow_nan=False,separators=(',',':'))+'\n')
+    return dict(schema='BL.PRECISION.DIAGNOSTIC.1',diagnosticOnly=True,qualificationPass=False,python=platform.python_version(),numpy=np.__version__,scipy=scipy.__version__,referenceSourceHashes=refinement['sourceHashes'],rows=rows,signSymmetry=symmetry,diagnosticConsistent=all(r['diagnosticConsistent'] for r in rows))
+
 if __name__=='__main__':
-    parser=argparse.ArgumentParser();parser.add_argument('--full',action='store_true');parser.add_argument('--period',type=int,choices=PERIODS);parser.add_argument('--dense-smoke',action='store_true');parser.add_argument('--high-gain-refinement',action='store_true');parser.add_argument('--output',type=Path,required=True);args=parser.parse_args()
+    parser=argparse.ArgumentParser();parser.add_argument('--full',action='store_true');parser.add_argument('--period',type=int,choices=PERIODS);parser.add_argument('--dense-smoke',action='store_true');parser.add_argument('--high-gain-refinement',action='store_true');parser.add_argument('--output',type=Path,required=True);parser.add_argument('--precision-input',type=Path);parser.add_argument('--precision-fixture',type=Path);args=parser.parse_args()
+    if args.precision_input is not None:
+        if args.precision_fixture is None or args.full or args.high_gain_refinement or args.dense_smoke or args.period is not None:raise ValueError('invalid diagnostic options')
+        result=precision_diagnostic(json.loads(args.precision_input.read_bytes()),args.precision_fixture)
+        result['inputSha256']=hashlib.sha256(args.precision_input.read_bytes()).hexdigest()
+        args.output.write_text(json.dumps(result,allow_nan=False,separators=(',',':'))+'\n')
+        raise SystemExit(0 if result['diagnosticConsistent'] else 2)
     if args.high_gain_refinement:
         result=high_gain_refinement();args.output.parent.mkdir(parents=True,exist_ok=True);args.output.write_text(json.dumps(result,allow_nan=False,separators=(',',':'))+'\n')
         raise SystemExit(0 if result["passAll"] else 2)

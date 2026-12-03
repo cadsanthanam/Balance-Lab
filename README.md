@@ -53,3 +53,6 @@ Retain the exact approved commit, dist and offline hashes, qualification evidenc
 ## Security and rights
 
 See [SECURITY.md](SECURITY.md) for reporting and incident handling. An owner-approved security contact is still required. [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt) is a generated dependency review inventory, not complete distribution clearance. No open-source permission for Balance Lab is granted. A final project license and distribution notices require the owner's explicit decision.
+
+### High-gain precision investigation
+The private high-gain job retains the mandatory binary64 DOP853 failure and separately runs independent standard-library Decimal Taylor diagnostics (50/80/120 digits), fixed-input and exact-decimal sensitivity, signed perturbations, held-command replay, one-period restarts, and actual production RK4/PID comparisons. These are diagnostic-only, not a replacement reference or authorization to change the frozen contract. Taylor polynomial bounds do not certify the truncation remainder or event topology. The original scientific job remains failed if DOP853 convergence fails.

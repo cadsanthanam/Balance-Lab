@@ -88,3 +88,16 @@ def test_reference_convergence_records_near_cap_branch_disagreement():
     b["commands"][0].update(raw=12.,applied=12.,clipped=False,atLimit=True)
     r=compare_refinement(a,b,50000,12.)
     assert r["converged"] and r["firstBranchDisagreement"]["withinFineCapTolerance"] is True
+
+
+def test_decimal_diagnostic_piece():
+    from decimal import Decimal as D,localcontext
+    from reference_runtime import decimal_piece
+    with localcontext() as ctx:
+        ctx.prec=50
+        ev,bound,last=decimal_piece([D(0),D(0)],D(0),D(0),5000,24,D('.318'),D('6.1803'),D('.08'))
+        assert ev(D(1))==[D(0),D(0)] and bound==last==0
+        ev,bound,last=decimal_piece([D('.1'),D('.2')],D('.3'),D('-.1'),5000,32,D('.318'),D('6.1803'),D('.08'))
+        ref=solve_ivp(lambda _,y:Plant(.55,.6).rhs(0,y,.3,-.1),(0,.005),[.1,.2],method='DOP853',rtol=1e-12,atol=1e-13,max_step=.00025)
+        assert list(map(float,ev(D(1))))==pytest.approx(ref.y[:,-1],abs=1e-13)
+        assert bound<.2 and last<D('1e-30')

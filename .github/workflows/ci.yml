@@ -1006,7 +1006,7 @@ jobs:
     needs: qualification-authorization
     if: always() && github.event.repository.private && ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'wave3a/pid-kernel') || (github.event_name == 'workflow_dispatch' && inputs.qualification_stage == 'runtime-reference' && needs.qualification-authorization.result == 'success'))
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -1024,6 +1024,47 @@ jobs:
           python -m venv .venv
           .venv/bin/python -m pip install --require-hashes --only-binary=:all: -r research/requirements.lock.txt
           PYTHONPATH=research .venv/bin/python research/generate_reference.py --high-gain-refinement --output evidence/high-gain/refinement.json
+      - name: Independent Decimal precision, held replay and perturbation diagnostic
+        if: always()
+        run: |
+          set -euo pipefail
+          test -s evidence/high-gain/refinement.json
+          PYTHONPATH=research .venv/bin/python research/generate_reference.py --precision-input evidence/high-gain/refinement.json --precision-fixture evidence/high-gain/precision-fixture.json --output evidence/high-gain/precision.json
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        if: always()
+        with:
+          node-version: '22.23.5'
+          package-manager-cache: false
+      - name: Actual production RK4 closed-loop, held-command and restart diagnostic
+        if: always()
+        run: |
+          set -euo pipefail
+          test -s evidence/high-gain/precision-fixture.json
+          npm ci --ignore-scripts --strict-peer-deps --engine-strict --no-audit --no-fund
+          npm run typecheck
+          cp tests/fixtures/reference.json /tmp/balance-lab-original-reference.json
+          trap 'cp /tmp/balance-lab-original-reference.json tests/fixtures/reference.json' EXIT
+          cp evidence/high-gain/precision-fixture.json tests/fixtures/reference.json
+          npm test -- tests/integration/reference.test.ts --reporter=verbose > evidence/high-gain/production-diagnostic.txt 2>&1
+          python - <<'PY'
+          import json,pathlib
+          root=pathlib.Path('evidence/high-gain')
+          rows=[json.loads(line.split('BL_PRECISION_RESULT ',1)[1]) for line in (root/'production-diagnostic.txt').read_text().splitlines() if line.startswith('BL_PRECISION_RESULT ')]
+          assert sorted((r['case'],r['hmaxUs']) for r in rows)==[(i,h) for i in range(2) for h in (250,500,1000)]
+          fixture=json.loads((root/'precision-fixture.json').read_bytes())
+          summary=[]
+          for row in rows:
+              ref=fixture['cases'][row['case']]['result'];held=fixture['cases'][row['case']]['heldReplay']
+              grid={v[0]:v[1:] for v in ref['grid']}
+              maxima=[max(abs(v[j+1]-grid[v[0]][j]) for v in row['grid']) for j in range(2)]
+              cmds={v['tUs']:v for v in ref['commands']}
+              parity=[max(abs(v[k]-cmds[v['tUs']][k]) for v in row['transactions']) for k in ('raw','applied','next')]
+              branches=sum(v['branch']!=cmds[v['tUs']]['branch'] or v['clipped']!=cmds[v['tUs']]['clipped'] for v in row['transactions'])
+              held_max=[max(abs(v[j+1]-w[j+1]) for v,w in zip(row['heldStates'],held['grid'])) for j in range(2)]
+              summary.append(dict(case=row['case'],hmaxUs=row['hmaxUs'],actualGrid=len(row['grid']),actualCommands=len(row['commands']),terminal=row['terminal'],closedLoopMaxima=maxima,heldMaxima=held_max,localMaxima=[max(x[k] for x in row['local']) for k in ('thetaError','omegaError')],sameInputTransactionMaxima=parity,sameInputBranchDifferences=branches,qualificationPass=False))
+          (root/'production-diagnostic.json').write_text(json.dumps(dict(diagnosticOnly=True,qualificationPass=False,rows=rows,summary=summary),allow_nan=False,separators=(',',':'))+'\n')
+          print(json.dumps(summary))
+          PY
       - name: Hash actual high-gain evidence including scientific failure
         if: always()
         run: |
