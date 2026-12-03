@@ -152,14 +152,14 @@ jobs:
           assert wave8c <= {x['path'] for x in manifest if int(x['wave'])==8}
           wave8d={'src/main.tsx','src/app/App.tsx','playwright.config.ts','tests/e2e/lab.spec.ts','tests/e2e/accessibility.spec.ts'}
           assert wave8a | wave8b | wave8c | wave8d == {x['path'] for x in manifest if int(x['wave'])==8}
-          wave9a={'scripts/buildOffline.mjs','tests/e2e/offline.spec.ts','scripts/verifyRelease.mjs'}
+          wave9a={'scripts/buildOffline.mjs','tests/e2e/offline.spec.ts','scripts/verifyRelease.mjs','scripts/smokePublic.mjs','tests/e2e/deployment.spec.ts'}
           assert wave9a <= {x['path'] for x in manifest if int(x['wave'])==9}
           expected={x['path'] for x in manifest if int(x['wave'])<=4} | wave5a | wave6a | wave7a | wave8a | wave8b | wave8c | wave8d | wave9a
           actual=set(subprocess.check_output(['git','ls-files','-z']).decode().strip('\x00').split('\x00'))
           missing=expected-actual
           assert not actual-expected, sorted(actual-expected)
           assert not missing,sorted(missing)
-          pathlib.Path('evidence/wave4/scope.json').write_text(json.dumps({'candidateOnly':True,'scope':'Wave 4 + Wave 5 + explicit Wave 6A–6E and Wave 7A–7C and Wave 8A–8F-R3 and private Wave 9A–9C-A paths','gates':'OPEN','missing':sorted(missing),'tracked':len(actual)}))
+          pathlib.Path('evidence/wave4/scope.json').write_text(json.dumps({'candidateOnly':True,'scope':'Wave 4 + Wave 5 + explicit Wave 6A–6E and Wave 7A–7C and Wave 8A–8F-R3 and private Wave 9A–9C-B paths','gates':'OPEN','missing':sorted(missing),'tracked':len(actual)}))
           PY
       - name: Locked JavaScript installation
         id: jsinstall
@@ -586,6 +586,13 @@ jobs:
           set -euo pipefail
           ./node_modules/.bin/playwright install --with-deps chromium firefox webkit 2>&1 | tee evidence/wave8-browser/install.txt
           ./node_modules/.bin/playwright test 2>&1 | tee evidence/wave8-browser/tests.txt
+      - name: Anonymous candidate smoke against exact static root and subpath (not public deployment)
+        if: always() && steps.browserbuild.outcome == 'success'
+        run: |
+          set -euo pipefail
+          npm run smoke:public -- --candidate --local-candidate 2>&1 | tee evidence/wave8-browser/deployment-smoke.txt
+          if npm run smoke:public -- --url https://example.invalid/ > evidence/wave8-browser/public-smoke-refusal.txt 2>&1; then exit 1; fi
+          grep -q 'Public release prohibited' evidence/wave8-browser/public-smoke-refusal.txt
       - name: Preserve browser results including failures
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
