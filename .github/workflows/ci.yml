@@ -1045,23 +1045,35 @@ jobs:
           cp tests/fixtures/reference.json /tmp/balance-lab-original-reference.json
           trap 'cp /tmp/balance-lab-original-reference.json tests/fixtures/reference.json' EXIT
           cp evidence/high-gain/precision-fixture.json tests/fixtures/reference.json
-          npm test -- tests/integration/reference.test.ts --reporter=verbose > evidence/high-gain/production-diagnostic.txt 2>&1
+          NO_COLOR=1 npm test -- tests/integration/reference.test.ts --reporter=verbose > evidence/high-gain/production-diagnostic.txt 2>&1
           python - <<'PY'
-          import json,pathlib
+          import json,pathlib,re,math
           root=pathlib.Path('evidence/high-gain')
-          rows=[json.loads(line.split('BL_PRECISION_RESULT ',1)[1]) for line in (root/'production-diagnostic.txt').read_text().splitlines() if line.startswith('BL_PRECISION_RESULT ')]
+          # Vitest may prefix stdout with ANSI SGR even when redirected. Remove only SGR.
+          lines=[re.sub(r'\x1b\[[0-9;]*m','',line) for line in (root/'production-diagnostic.txt').read_text().splitlines()]
+          rows=[json.loads(line.removeprefix('BL_PRECISION_RESULT ')) for line in lines if line.startswith('BL_PRECISION_RESULT ')]
           assert sorted((r['case'],r['hmaxUs']) for r in rows)==[(i,h) for i in range(2) for h in (250,500,1000)]
           fixture=json.loads((root/'precision-fixture.json').read_bytes())
           summary=[]
           for row in rows:
               ref=fixture['cases'][row['case']]['result'];held=fixture['cases'][row['case']]['heldReplay']
               grid={v[0]:v[1:] for v in ref['grid']}
+              assert row['diagnosticOnly'] is True and row['qualificationPass'] is False
+              assert [v[0] for v in row['grid']]==[v[0] for v in ref['grid'] if v[0]<=row['terminal']['tS']]
+              assert [v[0] for v in row['heldStates']]==[v[0] for v in held['grid']]
+              assert [v['tUs'] for v in row['commands']]==[v['tUs'] for v in ref['commands'] if v['tUs']/1e6<row['terminal']['tS']]
+              assert [v['tUs'] for v in row['transactions']]==[v['tUs'] for v in row['local']]==[v['tUs'] for v in ref['commands']]
               maxima=[max(abs(v[j+1]-grid[v[0]][j]) for v in row['grid']) for j in range(2)]
+              first_state=next((v[0] for v in row['grid'] if abs(v[1]-grid[v[0]][0])>1e-4 or abs(v[2]-grid[v[0]][1])>1e-3),None)
               cmds={v['tUs']:v for v in ref['commands']}
               parity=[max(abs(v[k]-cmds[v['tUs']][k]) for v in row['transactions']) for k in ('raw','applied','next')]
               branches=sum(v['branch']!=cmds[v['tUs']]['branch'] or v['clipped']!=cmds[v['tUs']]['clipped'] for v in row['transactions'])
               held_max=[max(abs(v[j+1]-w[j+1]) for v,w in zip(row['heldStates'],held['grid'])) for j in range(2)]
-              summary.append(dict(case=row['case'],hmaxUs=row['hmaxUs'],actualGrid=len(row['grid']),actualCommands=len(row['commands']),terminal=row['terminal'],closedLoopMaxima=maxima,heldMaxima=held_max,localMaxima=[max(x[k] for x in row['local']) for k in ('thetaError','omegaError')],sameInputTransactionMaxima=parity,sameInputBranchDifferences=branches,qualificationPass=False))
+              cmd_max=[max(abs(v[k]-cmds[v['tUs']][k]) for v in row['commands']) for k in ('raw','applied','integral')]
+              first_cmd=next((v['tUs'] for v in row['commands'] if any(abs(v[k]-cmds[v['tUs']][k])>limit for k,limit in (('raw',.02),('applied',.02),('integral',.002))),None)
+              branch_rows=[dict(tUs=v['tUs'],candidate=v['branch'],reference=cmds[v['tUs']]['branch'],candidateClipped=v['clipped'],referenceClipped=cmds[v['tUs']]['clipped'],nearCap=abs(abs(cmds[v['tUs']]['raw'])-12)<=.02) for v in row['commands'] if v['branch']!=cmds[v['tUs']]['branch'] or v['clipped']!=cmds[v['tUs']]['clipped']]
+              replay_outside=next((v[0] for v in row['heldStates'] if abs(v[1])>=math.pi/2),None)
+              summary.append(dict(case=row['case'],hmaxUs=row['hmaxUs'],actualGrid=len(row['grid']),actualCommands=len(row['commands']),terminal=row['terminal'],closedLoopMaxima=maxima,firstStateToleranceViolationS=first_state,commandMaxima=cmd_max,firstCommandToleranceViolationUs=first_cmd,branchDisagreements=branch_rows,heldMaxima=held_max,heldReplayFirstOutsidePhysicalDomainS=replay_outside,heldReplayScope='UNTERMINATED_DIAGNOSTIC_NOT_PHYSICAL_RUN',localMaxima=[max(x[k] for x in row['local']) for k in ('thetaError','omegaError')],sameInputTransactionMaxima=parity,sameInputBranchDifferences=branches,qualificationPass=False))
           (root/'production-diagnostic.json').write_text(json.dumps(dict(diagnosticOnly=True,qualificationPass=False,rows=rows,summary=summary),allow_nan=False,separators=(',',':'))+'\n')
           print(json.dumps(summary))
           PY
