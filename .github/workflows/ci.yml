@@ -1070,7 +1070,8 @@ jobs:
               branches=sum(v['branch']!=cmds[v['tUs']]['branch'] or v['clipped']!=cmds[v['tUs']]['clipped'] for v in row['transactions'])
               held_max=[max(abs(v[j+1]-w[j+1]) for v,w in zip(row['heldStates'],held['grid'])) for j in range(2)]
               cmd_max=[max(abs(v[k]-cmds[v['tUs']][k]) for v in row['commands']) for k in ('raw','applied','integral')]
-              first_cmd=next((v['tUs'] for v in row['commands'] if any(abs(v[k]-cmds[v['tUs']][k])>limit for k,limit in (('raw',.02),('applied',.02),('integral',.002))),None)
+              limits={'raw':.02,'applied':.02,'integral':.002}
+              first_cmd=next((v['tUs'] for v in row['commands'] if any(abs(v[k]-cmds[v['tUs']][k])>limit for k,limit in limits.items())),None)
               branch_rows=[dict(tUs=v['tUs'],candidate=v['branch'],reference=cmds[v['tUs']]['branch'],candidateClipped=v['clipped'],referenceClipped=cmds[v['tUs']]['clipped'],nearCap=abs(abs(cmds[v['tUs']]['raw'])-12)<=.02) for v in row['commands'] if v['branch']!=cmds[v['tUs']]['branch'] or v['clipped']!=cmds[v['tUs']]['clipped']]
               replay_outside=next((v[0] for v in row['heldStates'] if abs(v[1])>=math.pi/2),None)
               summary.append(dict(case=row['case'],hmaxUs=row['hmaxUs'],actualGrid=len(row['grid']),actualCommands=len(row['commands']),terminal=row['terminal'],closedLoopMaxima=maxima,firstStateToleranceViolationS=first_state,commandMaxima=cmd_max,firstCommandToleranceViolationUs=first_cmd,branchDisagreements=branch_rows,heldMaxima=held_max,heldReplayFirstOutsidePhysicalDomainS=replay_outside,heldReplayScope='UNTERMINATED_DIAGNOSTIC_NOT_PHYSICAL_RUN',localMaxima=[max(x[k] for x in row['local']) for k in ('thetaError','omegaError')],sameInputTransactionMaxima=parity,sameInputBranchDifferences=branches,qualificationPass=False))
